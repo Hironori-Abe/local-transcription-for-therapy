@@ -96,6 +96,7 @@ struct EngineProcess {
 impl EngineProcess {
     fn spawn(mut cmd: Command, job: Option<&Job>, audio_stdin: bool) -> Result<Self, String> {
         apply_host_command_env(&mut cmd);
+        apply_no_network_env(&mut cmd);
         apply_windows_no_window(&mut cmd);
         cmd.stdin(if audio_stdin {
             Stdio::piped()
@@ -224,6 +225,9 @@ impl Prepared {
         job: Option<&Job>,
         decode: impl FnOnce(&Key, &mut TempFileGuard) -> Result<PathBuf, String>,
     ) -> Result<Self, String> {
+        let model_path = paths.whisper_model(&key.model).ok_or("未対応のWhisperモデルです。")?;
+        privacy_guard::validate_local_model(&model_path)?;
+        privacy_guard::validate_local_model(&paths.vad_model)?;
         let out_name = private_temp_name("ggml-asr");
         let out_json = temp_dir.join(format!("{out_name}.json"));
         let mut files = TempFileGuard::new();

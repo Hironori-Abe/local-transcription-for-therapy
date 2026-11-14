@@ -65,6 +65,12 @@ bash scripts/run-dev-editor.sh
 
 ### 実行環境エミュレーション
 
+音声エンジンの差し替え用 `LOTT_WHISPER_CPP_BIN` / `LOTT_NEMO_SPEECH_BIN` /
+`LOTT_GGML_WHISPER_MODELS_DIR` / `LOTT_NEMOTRON_DIAR_MODEL` と、NeMo のデバイス指定
+`LOTT_NEMO_SPEECH_DEVICE` はデバッグビルドでのみ有効です。リリースビルドでは読みません。
+差し替えるモデルはローカルの絶対パスにある通常ファイルが必要です。
+`FFMPEG_BIN` による ffmpeg の指定と、GPU 選択の `GGML_VK_VISIBLE_DEVICES` は従来どおりです。
+
 デバッグビルドでは、次の環境変数で起動時の警告を実機の状態と無関係に再現できます。リリースビルドでは無視されます。
 
 #### CPU 実行時の起動時警告（`LOTT_DEV_CPU_STARTUP_SCENARIO`）

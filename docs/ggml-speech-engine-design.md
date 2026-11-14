@@ -331,15 +331,19 @@ pyannote community-1 と同様に、UI のセットアップタブからダウ�
 
 ## 7. プライバシー・オフライン
 
-- 通常運用時の通信は無い。ダウンロードはセットアップ時のみで、取得元は Hugging Face と GitHub Releases
+- アプリの音声処理はローカルで行い、アプリ実行時のモデル取得は利用者がセットアップを操作した場合のみ Hugging Face から行う。GitHub は開発・配布ビルド時のエンジンソース取得先であり、実行時のモデル取得先ではない。WebView2 自体のバックグラウンド通信は別途実測が必要
 - ダウンロードしたファイルは、固定した revision・サイズ・SHA-256 で検証する
 - **NeMo-Speech.cpp の自動ダウンロードを確実に止める**
   - `model_pull` はビルドオプションで無効化できない（`app/doctor.cpp` で常に true）。そのため引数の渡し方で防ぐ
   - 常にローカルの絶対パスを渡す（6.1）。PoC で確認したところ、パスの形をした引数はファイルが無くてもダウンロードせず、`diarization model file does not exist` を出して終了コード 3 で止まる
   - 念のため、起動前に Rust 側でもモデルファイルの存在を確認し、無ければ明示エラーにする
   - オフライン検証（`docs/offline-verification.md`）の対象に追加する
+- Whisper・VAD・Nemotron のモデルは絶対パスの通常ファイルに限定する。開発用のエンジン・モデル差し替え環境変数はデバッグビルドでのみ読む
+- 音声エンジン（事前準備・音声入力を含む）と ffmpeg の子プロセスには `apply_no_network_env` を適用する。HTTP/HTTPS/ALL の大文字・小文字のプロキシ変数を `http://127.0.0.1:9` に設定し、`NO_PROXY` / `no_proxy` を削除する。セットアップ用のダウンロードには適用しない
+  - 固定 NeMo commit `97a15afa5caa9bce5baaa86c1184103877af4101` の `app/model_store.cpp` は Windows で `_wspawnv`、Linux で `fork` / `execv` により外部 curl を起動し、環境を引き継ぐ。`HF_HUB_OFFLINE` は参照しないため設定しない
+  - これはプロキシ設定に従う通信への追加防御であり、OS のネットワーク隔離ではない。curl の利用者設定やプロキシを使わないプロトコルなどを含めた全面的な通信禁止は保証しない。ffmpeg の `-protocol_whitelist file` とモデルパスの検証を併用する
 - 一時 WAV・JSON は `private-temp`（0700）に置き、処理後に削除する。アプリ終了時に自プロセスのファイルを削除し（`cleanup_own_private_temp_files`）、異常終了で残ったものは次回起動時に、持ち主のプロセスが終了していれば経過時間に関係なく削除する（`cleanup_stale_private_temp_files`。持ち主を特定できない旧形式と24時間以上経過したものも削除）
-- 同梱バイナリなので `apply_host_command_env` は適用しない（AGENTS.md の方針どおり）
+- 現在の音声エンジン起動処理は `apply_host_command_env` で AppImage の探索パスを除去し、エンジン隣のライブラリを `RUNPATH=$ORIGIN` で読む。今回の防御追加でも既存の環境処理・推論引数・実行順は維持する
 
 ### 6.5 GPU の選択（Vulkan 版）
 

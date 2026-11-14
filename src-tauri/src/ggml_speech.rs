@@ -199,10 +199,10 @@ pub(crate) struct GgmlSpeechPaths {
 impl GgmlSpeechPaths {
     /// `engines_root` / `models_root` から既定の配置を組み立てる。
     /// 環境変数（LOTT_WHISPER_CPP_BIN / LOTT_NEMO_SPEECH_BIN / LOTT_GGML_WHISPER_MODELS_DIR /
-    /// LOTT_NEMOTRON_DIAR_MODEL）があればそちらを優先する（開発・検証用）。
+    /// LOTT_NEMOTRON_DIAR_MODEL）があればそちらを優先する（デバッグビルドのみ）。
     pub(crate) fn resolve(engines_root: &Path, models_root: &Path) -> Self {
         let from_env = |key: &str| {
-            env::var_os(key)
+            crate::privacy_guard::development_override(cfg!(debug_assertions), || env::var_os(key))
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
@@ -239,11 +239,11 @@ impl GgmlSpeechPaths {
             missing.push(format!("whisper-cli: {}", self.whisper_cli.display()));
         }
         match self.whisper_model(model) {
-            Some(p) if p.is_file() => {}
+            Some(p) if crate::privacy_guard::validate_local_model(&p).is_ok() => {}
             Some(p) => missing.push(format!("Whisper モデル: {}", p.display())),
             None => missing.push(format!("ggml エンジンが対応していないモデルです: {model}")),
         }
-        if !self.vad_model.is_file() {
+        if crate::privacy_guard::validate_local_model(&self.vad_model).is_err() {
             missing.push(format!("VAD モデル: {}", self.vad_model.display()));
         }
         missing
@@ -265,7 +265,7 @@ impl GgmlSpeechPaths {
         if !self.nemo_speech.is_file() {
             missing.push(format!("nemo-speech: {}", self.nemo_speech.display()));
         }
-        if !self.diar_model.is_file() {
+        if crate::privacy_guard::validate_local_model(&self.diar_model).is_err() {
             missing.push(format!("話者分離モデル: {}", self.diar_model.display()));
         }
         missing

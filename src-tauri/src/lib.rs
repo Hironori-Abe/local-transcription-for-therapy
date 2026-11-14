@@ -24,6 +24,10 @@ use zip::{write::FileOptions, CompressionMethod, ZipWriter};
 
 mod ggml_speech;
 mod speech_preparation;
+mod privacy_guard;
+use privacy_guard::{
+    apply_no_network_env, curl_download_args, development_override, windows_system_tool,
+};
 use ggml_speech::GgmlSpeechPaths;
 mod gpu_driver;
 mod gpu_select;
@@ -826,6 +830,7 @@ fn generate_whisper_voice_input_candidates_blocking(
             apply_ggml_vulkan_device(&mut cmd, paths.whisper_backend(), None);
         }
         apply_host_command_env(&mut cmd);
+        apply_no_network_env(&mut cmd);
         apply_windows_no_window(&mut cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -3235,6 +3240,7 @@ fn probe_audio_with_ffmpeg(app: &AppHandle, path: &str) -> Result<FfmpegAudioPro
     // 同梱 ffmpeg は libc/libm しか要求しないため、AppDir 環境を渡さない方が安全
     // （PATH 解決した場合はホスト ffmpeg なので必須）。
     apply_host_command_env(&mut cmd);
+    apply_no_network_env(&mut cmd);
     // -nostdin: 端末が無い状況で入力待ちに落ちて固まらないようにする。
     cmd.arg("-hide_banner")
         .arg("-nostdin")
@@ -3325,6 +3331,7 @@ fn transcode_for_playback(
     // 同梱 ffmpeg は libc/libm しか要求しないため、AppDir 環境を渡さない方が安全
     // （PATH 解決した場合はホスト ffmpeg なので必須）。
     apply_host_command_env(&mut cmd);
+    apply_no_network_env(&mut cmd);
     cmd.arg("-hide_banner")
         .arg("-loglevel")
         .arg("error")
@@ -3838,93 +3845,32 @@ fn powershell_single_quoted(value: &str) -> String {
 }
 
 fn spawn_file_download(url: &str, dest_file: &Path) -> Result<Child, String> {
-    if cfg!(target_os = "windows") {
-        let mut curl = Command::new("curl.exe");
-        apply_windows_no_window(&mut curl);
-        curl.args([
-            "-fL",
-            "--retry",
-            "3",
-            "--retry-delay",
-            "5",
-            "--silent",
-            "--show-error",
-            "-o",
-        ])
-        .arg(dest_file)
-        .arg(url)
+    // Only called by the Windows fallback in spawn_resumable_download.
+    let mut curl = Command::new(windows_system_tool("curl.exe", "curl.exe"));
+    apply_windows_no_window(&mut curl);
+    curl.args(curl_download_args(url, dest_file, false))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-        match curl.spawn() {
-            Ok(child) => return Ok(child),
-            Err(curl_err) => {
-                let out_file = dest_file.to_string_lossy();
-                let script = format!(
-                    "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri {} -OutFile {} -UseBasicParsing",
-                    powershell_single_quoted(url),
-                    powershell_single_quoted(out_file.as_ref())
-                );
-                let mut cmd = Command::new("powershell");
-                apply_windows_no_window(&mut cmd);
-                cmd.arg("-NoProfile")
-                    .arg("-NonInteractive")
-                    .arg("-ExecutionPolicy")
-                    .arg("Bypass")
-                    .arg("-Command")
-                    .arg(script)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                return cmd.spawn().map_err(|powershell_err| {
-                    format!(
-                        "ダウンロード処理の起動に失敗しました: curl={curl_err}; powershell={powershell_err}"
-                    )
-                });
-            }
-        }
-    }
-
-    let mut curl = Command::new("curl");
-    apply_windows_no_window(&mut curl);
-    apply_host_command_env(&mut curl);
-    curl.args([
-        "-fL",
-        "--retry",
-        "3",
-        "--retry-delay",
-        "5",
-        "--silent",
-        "--show-error",
-        "-o",
-    ])
-    .arg(dest_file)
-    .arg(url)
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
     match curl.spawn() {
         Ok(child) => Ok(child),
         Err(curl_err) => {
-            let mut wget = Command::new("wget");
-            apply_windows_no_window(&mut wget);
-            apply_host_command_env(&mut wget);
-            wget.arg("-O")
-                .arg(dest_file)
-                .arg(url)
+            let script = format!(
+                "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri {} -OutFile {} -UseBasicParsing",
+                powershell_single_quoted(url),
+                powershell_single_quoted(dest_file.to_string_lossy().as_ref())
+            );
+            let mut cmd = Command::new(windows_system_tool(
+                "WindowsPowerShell\\v1.0\\powershell.exe", "powershell",
+            ));
+            apply_windows_no_window(&mut cmd);
+            cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"])
+                .arg(script)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            wget.spawn().map_err(|wget_err| {
-                format!("curl/wget の起動に失敗しました: curl={curl_err}; wget={wget_err}")
-            })
+            cmd.spawn().map_err(|e| format!("ダウンロード処理の起動に失敗しました: curl={curl_err}; powershell={e}"))
         }
     }
 }
-
-
-
-
-
-
-
-
 
 fn ffmpeg_lgpl_asset_name() -> Result<String, String> {
     // setup_ffmpeg_lgpl.py（Full版の同梱ffmpeg取得スクリプト）と同じ BtbN latest LGPL ビルド。
@@ -5199,6 +5145,51 @@ fn split_token_candidates(text: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "downloads the pinned Silero VAD model; explicit setup integration check"]
+    fn pinned_download_supports_fresh_and_resumed_https_transfer() {
+        use super::*;
+        let model = ggml_speech::GGML_MODEL_FILES.iter()
+            .find(|model| model.file == ggml_speech::VAD_MODEL_FILE).unwrap();
+        let dir = ExportTestDir::new("download-test");
+        let file = dir.0.join("model.part");
+        assert!(spawn_resumable_download(model.url, &file).unwrap().wait().unwrap().success());
+        assert_eq!(fs::metadata(&file).unwrap().len(), model.size);
+        assert_eq!(sha256_file_hex(&file).unwrap(), model.sha256);
+        fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(65_536).unwrap();
+        assert!(spawn_resumable_download(model.url, &file).unwrap().wait().unwrap().success());
+        assert_eq!(fs::metadata(&file).unwrap().len(), model.size);
+        assert_eq!(sha256_file_hex(&file).unwrap(), model.sha256);
+        #[cfg(windows)]
+        {
+            fs::remove_file(&file).unwrap();
+            assert!(spawn_file_download(model.url, &file).unwrap().wait().unwrap().success());
+            assert_eq!(sha256_file_hex(&file).unwrap(), model.sha256);
+        }
+    }
+
+    #[test]
+    fn shareable_engine_errors_do_not_include_raw_output() {
+        use super::*;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        let marker = "PRIVATE_TRANSCRIPT_個人情報";
+        let output = SidecarExecResult {
+            status: std::process::ExitStatus::from_raw(1),
+            stdout: format!("{{malformed: {marker}}}"),
+            stderr: String::new(),
+        };
+        assert!(!build_detailed_sidecar_error_message("話者分離に失敗しました", &output, None).contains(marker));
+        for label in ["文字起こし処理に失敗しました", "文字起こし結果の JSON を解析できませんでした"] {
+            let message = privacy_guard::output_error(label, output.status.code(), output.stdout.len(), output.stderr.len());
+            assert!(!message.contains(marker));
+            assert!(message.contains(&format!("{} バイト", output.stdout.len())));
+            assert!(message.contains("もう一度実行"));
+        }
+    }
+
     #[test]
     fn audio_preprocess_filter_maps_presets() {
         use super::audio_preprocess_filter as f;
@@ -7233,45 +7224,10 @@ fn run_transcription_blocking(
         }
         drop(parallel_diar_handle);
         let stderr = output.stderr.clone();
-        let stdout_trimmed = stdout.trim().to_string();
-        let exit_code = output.status.code();
-        let fallback_message = if transcription_device == "cuda" && exit_code == Some(-1073740791) {
-            String::from(
-                "GPU 文字起こしに失敗しました（プロセスクラッシュ）。\
-CPU にはフォールバックせず終了しました。\
-CUDA/cuDNN の PATH、GPU割り当て、ドライバ状態を確認してください。\
-長尺音声では VRAM 不足の可能性もあるため、computeType を int8_float16 に切り替えて再実行してください。",
-            )
-        } else {
-            format!(
-                "文字起こし処理に失敗しました。exit={:?}, stdout_len={}, stderr_len={}",
-                exit_code,
-                stdout.len(),
-                stderr.len()
-            )
-        };
-
-        let error_message = parsed_json
-            .as_ref()
-            .and_then(|j| j.get("error"))
-            .and_then(|e| e.get("message"))
-            .and_then(Value::as_str)
-            .map(String::from)
-            .or_else(|| {
-                if stderr.is_empty() {
-                    None
-                } else {
-                    Some(stderr.clone())
-                }
-            })
-            .or_else(|| {
-                if stdout_trimmed.is_empty() {
-                    None
-                } else {
-                    Some(format!("音声エンジンの出力: {stdout_trimmed}"))
-                }
-            })
-            .unwrap_or(fallback_message);
+        // Never include result JSON or raw engine diagnostics in shareable errors.
+        let error_message = privacy_guard::output_error(
+            "文字起こし処理に失敗しました", output.status.code(), stdout.len(), stderr.len(),
+        );
 
         return Ok(RunTranscriptionResponse {
             success: false,
@@ -7280,10 +7236,9 @@ CUDA/cuDNN の PATH、GPU割り当て、ドライバ状態を確認してくだ�
         });
     }
 
-    let json = parsed_json.ok_or_else(|| {
-        let preview: String = stdout.chars().take(500).collect();
-        format!("Python 側の JSON 解析に失敗しました。出力(先頭500文字): {preview}")
-    })?;
+    let json = parsed_json.ok_or_else(|| privacy_guard::output_error(
+        "文字起こし結果の JSON を解析できませんでした", output.status.code(), stdout.len(), output.stderr.len(),
+    ))?;
 
     if let Some(success) = json.get("success").and_then(Value::as_bool) {
         if success {
@@ -7841,6 +7796,7 @@ fn decode_audio_to_private_wav_with_job(
     let input = prepare_ffmpeg_input(app, audio_path, &mut link_guard);
     let mut cmd = Command::new(&ffmpeg);
     apply_host_command_env(&mut cmd);
+    apply_no_network_env(&mut cmd);
     cmd.arg("-hide_banner")
         .arg("-loglevel")
         .arg("error")
@@ -7885,6 +7841,7 @@ fn run_ggml_engine_process(
     // 自前ビルドの実行ファイルは RUNPATH=$ORIGIN の共有ライブラリとホストの GPU ドライバーだけを使う。
     // AppImage の LD_LIBRARY_PATH を持ち込まない。
     apply_host_command_env(&mut cmd);
+    apply_no_network_env(&mut cmd);
     apply_windows_no_window(&mut cmd);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -8115,10 +8072,11 @@ fn execute_ggml_diarization(
 
     // モデルは必ずローカルの絶対パスで渡す。リポジトリ ID を渡すと NeMo-Speech.cpp が
     // 自動ダウンロードを試みるため（通常運用時は通信しない方針）。
+    privacy_guard::validate_local_model(&paths.diar_model)?;
     let mut cmd = Command::new(&paths.nemo_speech);
-    let device_override = env::var("LOTT_NEMO_SPEECH_DEVICE")
-        .ok()
-        .filter(|v| !v.trim().is_empty());
+    let device_override = development_override(cfg!(debug_assertions), || {
+        env::var("LOTT_NEMO_SPEECH_DEVICE").ok()
+    }).filter(|v| !v.trim().is_empty());
     // Vulkan 版は GPU を選んで GGML_VK_VISIBLE_DEVICES で1台だけ見せ、その 0 番を使う
     // （`auto` は iGPU を選ぶことがある）。
     let gpu = if use_gpu && device_override.is_none() {
@@ -8823,12 +8781,9 @@ fn build_detailed_sidecar_error_message(
     }
 
     if parts.len() == 1 {
-        if !output.stderr.trim().is_empty() {
-            parts.push(output.stderr.trim().to_string());
-        } else if !output.stdout.trim().is_empty() {
-            let preview: String = output.stdout.chars().take(300).collect();
-            parts.push(format!("stdout: {preview}"));
-        }
+        parts.push(privacy_guard::output_error(
+            "音声処理の結果を読み取れませんでした", output.status.code(), output.stdout.len(), output.stderr.len(),
+        ));
     }
 
     parts.push(format!(
@@ -8937,29 +8892,16 @@ fn sha256_file_hex(path: &Path) -> Result<String, String> {
 /// 次のセットアップで続きから取得する。curl が無い Windows では PowerShell で最初から取得する。
 fn spawn_resumable_download(url: &str, part_file: &Path) -> Result<Child, String> {
     let curl_name = if cfg!(target_os = "windows") {
-        "curl.exe"
+        windows_system_tool("curl.exe", "curl.exe")
     } else {
-        "curl"
+        "curl".into()
     };
     let mut curl = Command::new(curl_name);
     apply_windows_no_window(&mut curl);
     apply_host_command_env(&mut curl);
-    curl.args([
-        "-fL",
-        "--retry",
-        "3",
-        "--retry-delay",
-        "5",
-        "--silent",
-        "--show-error",
-        "-C",
-        "-",
-        "-o",
-    ])
-    .arg(part_file)
-    .arg(url)
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    curl.args(curl_download_args(url, part_file, true))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     match curl.spawn() {
         Ok(child) => Ok(child),
         Err(curl_err) if cfg!(target_os = "windows") => {
@@ -9269,6 +9211,11 @@ pub fn run() {
     );
 
     tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("privacy-boundary")
+                .on_navigation(|_, url| privacy_guard::navigation_allowed(url, cfg!(debug_assertions)))
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .manage(DevWindowFocusState::default())
         .manage(AudioStreamServer {
@@ -9291,12 +9238,18 @@ pub fn run() {
                 {
                     let _ = window.with_webview(|webview| {
                         use webkit2gtk::{
-                            glib::ObjectExt, PermissionRequestExt, UserMediaPermissionRequest,
-                            WebViewExt,
+                            glib::Cast, PermissionRequestExt, UserMediaPermissionRequest,
+                            UserMediaPermissionRequestExt, WebViewExt,
                         };
                         webview.inner().connect_permission_request(|_, request| {
-                            if request.is::<UserMediaPermissionRequest>() {
-                                request.allow();
+                            if let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() {
+                                if privacy_guard::audio_only_permission(
+                                    media.is_for_audio_device(), media.is_for_video_device(),
+                                ) {
+                                    request.allow();
+                                } else {
+                                    request.deny();
+                                }
                                 true
                             } else {
                                 false

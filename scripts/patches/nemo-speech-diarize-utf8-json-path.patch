@@ -1,0 +1,26 @@
+LoTT: NeMo-Speech.cpp 97a15af 向け。JSON の file フィールドは UTF-8 で書く。
+Windows の fs::path::string() は ANSI を返すため、日本語ユーザー名の
+private-temp から処理すると、推論が成功しても JSON を UTF-8 として読めない。
+パスの表示だけを修正し、推論や時刻・話者の結果は変更しない。
+
+diff --git a/app/diarize.cpp b/app/diarize.cpp
+--- a/app/diarize.cpp
++++ b/app/diarize.cpp
+@@ -43,7 +43,7 @@ render_result(
+         } else if (format == "json") {
+             if (i == 0)
+                 rendered =
+-                    "{\n  \"file\": \"" + json_escape(input.string()) + "\",\n  \"segments\": [";
++                    "{\n  \"file\": \"" + json_escape(input.u8string()) + "\",\n  \"segments\": [";
+             std::snprintf(
+                 line, sizeof(line), "%s\n    {\"start\": %.3f, \"end\": %.3f, \"speaker\": %d}",
+                 i ? "," : "", segment.t0, segment.t1, segment.speaker + 1);
+@@ -56,7 +56,7 @@ render_result(
+     }
+     if (format == "json") {
+         if (result.segments.empty())
+-            rendered = "{\n  \"file\": \"" + json_escape(input.string()) + "\",\n  \"segments\": [";
++            rendered = "{\n  \"file\": \"" + json_escape(input.u8string()) + "\",\n  \"segments\": [";
+         rendered += !result.segments.empty() ? "\n  ]\n}\n" : "]\n}\n";
+     }
+     return rendered;

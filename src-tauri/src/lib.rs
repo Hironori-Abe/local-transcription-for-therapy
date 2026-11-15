@@ -25,6 +25,9 @@ use zip::{write::FileOptions, CompressionMethod, ZipWriter};
 mod ggml_speech;
 mod speech_preparation;
 mod privacy_guard;
+#[cfg(test)]
+#[path = "../../vendor/wry/src/webview2/context_menu_policy.rs"]
+mod webview_context_menu_policy;
 use privacy_guard::{
     apply_no_network_env, curl_download_args, development_override, windows_system_tool,
 };
@@ -339,6 +342,20 @@ fn register_wer_exclusions() {
 /// Windows: エラー報告が別経路から要求されても、本体のヒープを収集させない。
 /// これはプロセス内の設定で、OS のポリシーや LocalDumps は変更しない。
 #[cfg(target_os = "windows")]
+fn initial_wer_flags(hr: i32, flags: u32) -> Result<u32, i32> {
+    // A fresh process may not have WER state yet (HRESULT_FROM_WIN32(ERROR_NOT_FOUND)).
+    // Only this specific result means there are no existing flags to preserve.
+    const WER_STATE_NOT_FOUND: i32 = 0x80070490u32 as i32;
+    if hr >= 0 {
+        Ok(flags)
+    } else if hr == WER_STATE_NOT_FOUND {
+        Ok(0)
+    } else {
+        Err(hr)
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn exclude_windows_heap_from_reports() -> Result<(), String> {
     use windows_sys::Win32::System::{
         ErrorReporting::{WerGetFlags, WerSetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP},
@@ -346,12 +363,12 @@ fn exclude_windows_heap_from_reports() -> Result<(), String> {
     };
     let mut flags = 0;
     let hr = unsafe { WerGetFlags(GetCurrentProcess(), &mut flags) };
-    if hr < 0 {
-        return Err(format!(
+    let flags = initial_wer_flags(hr, flags).map_err(|hr| {
+        format!(
             "WER 設定の取得に失敗しました（HRESULT=0x{:08X}）。",
             hr as u32
-        ));
-    }
+        )
+    })?;
     let hr = unsafe { WerSetFlags(flags | WER_FAULT_REPORTING_FLAG_NOHEAP) };
     if hr < 0 {
         return Err(format!(
@@ -5145,6 +5162,83 @@ fn split_token_candidates(text: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    /// Explicit local smoke test. The input must be synthetic/non-clinical audio.
+    #[test]
+    #[ignore = "requires local engines/models, synthetic audio and a private-temp directory"]
+    fn real_private_audio_processing_with_network_suppression() {
+        use super::*;
+        let input = PathBuf::from(env::var_os("LOTT_PRIVACY_TEST_WAV").expect("synthetic WAV required"));
+        let temp = PathBuf::from(env::var_os("LOTT_PRIVACY_TEST_PRIVATE_TEMP").expect("private-temp required"));
+        assert!(temp.is_absolute() && temp.is_dir());
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../python_sidecar");
+        let paths = GgmlSpeechPaths::resolve(&base.join("speech-engines"), &base.join("models"));
+        assert!(paths.missing_for_transcription("turbo").is_empty());
+        assert!(paths.missing_for_diarization().is_empty());
+        let ffmpeg = env::var_os("FFMPEG_BIN").expect("validated LGPL ffmpeg required");
+        let mut probe = Command::new(&ffmpeg);
+        probe.args(["-hide_banner", "-nostdin"]).args(ffmpeg_input_args(&input));
+        apply_no_network_env(&mut probe);
+        let output = output_in_kill_job(&mut probe).unwrap();
+        let duration = String::from_utf8_lossy(&output.stderr).lines()
+            .find_map(parse_ffmpeg_duration_line).expect("duration from ffmpeg");
+        assert!(duration > 1.0);
+
+        let mut guard = TempFileGuard::new();
+        let wav = temp.join(format!("{}.wav", private_temp_name("privacy-test")));
+        write_private_temp_file(&wav, b"").unwrap();
+        guard.push(wav.clone());
+        let mut decode = Command::new(&ffmpeg);
+        decode.args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(ffmpeg_input_args(&input))
+            .args(["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav"])
+            .arg(&wav);
+        apply_no_network_env(&mut decode);
+        assert!(output_in_kill_job(&mut decode).unwrap().status.success());
+        let prefix = private_temp_name("privacy-asr");
+        let asr_file = temp.join(format!("{prefix}.json"));
+        guard.push(asr_file.clone());
+        let args = ggml_speech::whisper_cli_args(
+            &paths.whisper_model("turbo").unwrap(), &paths.vad_model,
+            Path::new(wav.file_name().unwrap()), Path::new(&prefix), "ja", false, true, 4,
+        );
+        let mut cmd = Command::new(&paths.whisper_cli);
+        cmd.current_dir(&temp);
+        if cfg!(windows) {
+            let name = format!("{}.args", private_temp_name("privacy-args"));
+            let file = temp.join(&name);
+            write_private_temp_file(&file, ggml_speech::whisper_response_file(&args).unwrap().as_bytes()).unwrap();
+            guard.push(file);
+            cmd.arg(format!("@{name}"));
+        } else {
+            cmd.args(args);
+        }
+        let asr = run_ggml_engine_process(cmd, RunningTaskKind::Transcription, |_| {}).unwrap();
+        assert!(asr.status.success(), "Whisper exit={:?}, stderr_bytes={}", asr.status.code(), asr.stderr.len());
+        let json: Value = serde_json::from_slice(&fs::read(&asr_file).unwrap()).unwrap();
+        let (segments, text) = ggml_speech::convert_whisper_output(&json, "ja", true).unwrap();
+        assert!(!segments.is_empty() && !text.trim().is_empty());
+        let prepared = speech_preparation::test_prepared_cpu_audio(&paths, &wav, temp.clone()).unwrap();
+        let (prepared_segments, prepared_text) = ggml_speech::convert_whisper_output(&prepared, "ja", true).unwrap();
+        assert!(!prepared_segments.is_empty() && !prepared_text.trim().is_empty());
+
+        let diar_file = temp.join(format!("{}.json", private_temp_name("privacy-diar")));
+        guard.push(diar_file.clone());
+        privacy_guard::validate_local_model(&paths.diar_model).unwrap();
+        let mut cmd = Command::new(&paths.nemo_speech);
+        cmd.arg("diarize").arg(&wav).arg("--model").arg(&paths.diar_model)
+            .args(["--device", "cpu", "--preset", "v3-offline", "--format", "json", "-o"])
+            .arg(&diar_file).arg("--force").env("OMP_NUM_THREADS", "4");
+        let diar = run_ggml_engine_process(cmd, RunningTaskKind::Diarization, |_| {}).unwrap();
+        assert!(diar.status.success(), "NeMo exit={:?}, stderr_bytes={}", diar.status.code(), diar.stderr.len());
+        let json: Value = serde_json::from_slice(&fs::read(&diar_file).unwrap()).unwrap();
+        let turns = ggml_speech::parse_nemo_diarization(&json).unwrap();
+        assert!(!turns.is_empty());
+        eprintln!("synthetic audio: duration_seconds={duration:.2}, asr_segments={}, prepared_segments={}, text_chars={}, diar_turns={}",
+            segments.len(), prepared_segments.len(), text.chars().count(), turns.len());
+        drop(guard);
+        assert!(!wav.exists() && !asr_file.exists() && !diar_file.exists());
+    }
+
     #[test]
     #[ignore = "downloads the pinned Silero VAD model; explicit setup integration check"]
     fn pinned_download_supports_fresh_and_resumed_https_transfer() {
@@ -5638,16 +5732,46 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_heap_is_excluded_without_replacing_existing_wer_flags() {
+        for scenario in ["fresh", "existing"] {
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "tests::windows_wer_child", "--nocapture"])
+                .env("LOTT_TEST_WER_SCENARIO", scenario)
+                .output().unwrap();
+            assert!(output.status.success(), "{scenario}: {} {}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_wer_child() {
+        let Ok(scenario) = env::var("LOTT_TEST_WER_SCENARIO") else { return };
         use windows_sys::Win32::System::{
-            ErrorReporting::{WerGetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP},
+            ErrorReporting::{WerGetFlags, WerSetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP,
+                WER_FAULT_REPORTING_FLAG_DISABLE_THREAD_SUSPENSION},
             Threading::GetCurrentProcess,
         };
+        if scenario == "existing" {
+            assert!(unsafe { WerSetFlags(WER_FAULT_REPORTING_FLAG_DISABLE_THREAD_SUSPENSION) } >= 0);
+        }
         let mut before = 0;
-        assert!(unsafe { WerGetFlags(GetCurrentProcess(), &mut before) } >= 0);
+        let hr = unsafe { WerGetFlags(GetCurrentProcess(), &mut before) };
+        let before = initial_wer_flags(hr, before).unwrap();
+        exclude_windows_heap_from_reports().unwrap();
         exclude_windows_heap_from_reports().unwrap();
         let mut after = 0;
         assert!(unsafe { WerGetFlags(GetCurrentProcess(), &mut after) } >= 0);
         assert_eq!(after, before | WER_FAULT_REPORTING_FLAG_NOHEAP);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wer_only_accepts_missing_initial_state_and_preserves_other_errors() {
+        assert_eq!(initial_wer_flags(0, 4), Ok(4));
+        assert_eq!(initial_wer_flags(0x80070490u32 as i32, 123), Ok(0));
+        for hr in [0x80070005u32 as i32, 0x80004005u32 as i32] {
+            assert_eq!(initial_wer_flags(hr, 0), Err(hr));
+        }
     }
 
     #[test]
@@ -9202,6 +9326,13 @@ pub fn run() {
     }
     #[cfg(target_os = "linux")]
     configure_webkit_dmabuf_workaround();
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    let context = {
+        let mut context = context;
+        privacy_guard::configure_windows_webview_proxy(context.config_mut());
+        context
+    };
     let audio_playback_path: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let audio_stream_token =
         Arc::new(generate_audio_stream_token().expect("audio stream token generation failed"));
@@ -9303,7 +9434,7 @@ pub fn run() {
             check_all_setup_status,
             run_full_setup
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             // 通常終了時に、自プロセスが専用一時領域へ作ったファイル（再生用キャッシュなど）を消す。

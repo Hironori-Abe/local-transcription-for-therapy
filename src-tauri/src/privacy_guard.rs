@@ -1,6 +1,16 @@
 //! Privacy boundaries shared by process launch and WebView setup.
 use std::{ffi::OsString, path::Path, process::Command};
 
+/// Use Tauri's supported proxy setting, preserving Wry's default arguments.
+/// WebView2 implicitly bypasses loopback and *.localhost for IPC and playback.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn configure_windows_webview_proxy(config: &mut tauri::Config) {
+    let proxy: tauri::Url = "http://127.0.0.1:9".parse().expect("static loopback URL");
+    for window in &mut config.app.windows {
+        window.proxy_url = Some(proxy.clone());
+    }
+}
+
 pub(crate) fn development_override<T>(debug: bool, read: impl FnOnce() -> Option<T>) -> Option<T> {
     if debug {
         read()
@@ -97,6 +107,28 @@ pub(crate) fn audio_only_permission(audio: bool, video: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_windows_receive_the_local_proxy_without_replacing_browser_arguments() {
+        for source in [
+            include_str!("../tauri.conf.json"),
+            include_str!("../../tauri.dev.windows.override.json"),
+            include_str!("../../tauri.editor.windows.override.json"),
+        ] {
+            let mut config: tauri::Config = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+            let overlay: serde_json::Value = serde_json::from_str(source).unwrap();
+            // Tauri replaces the complete windows array when applying overrides.
+            config.app.windows = serde_json::from_value(overlay["app"]["windows"].clone()).unwrap();
+            assert!(!config.app.windows.is_empty());
+            let before: Vec<_> = config.app.windows.iter().map(|w| w.additional_browser_args.clone()).collect();
+            configure_windows_webview_proxy(&mut config);
+            for (window, arguments) in config.app.windows.iter().zip(before) {
+                assert_eq!(window.proxy_url.as_ref().unwrap().as_str(), "http://127.0.0.1:9/");
+                assert_eq!(window.additional_browser_args, arguments);
+                assert!(arguments.is_none(), "preserve Wry's three default disable-features");
+            }
+        }
+    }
 
     #[test]
     fn release_does_not_even_read_development_overrides() {

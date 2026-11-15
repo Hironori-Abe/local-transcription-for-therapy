@@ -28,6 +28,7 @@ try {
     $seen = @{}
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt $DurationSeconds) {
+        $sampleStartedMs = $timer.Elapsed.TotalMilliseconds
         $liveRoot = Get-Process -Id $LottProcessId -ErrorAction SilentlyContinue
         if (!$liveRoot -or $liveRoot.StartTime -ne $rootStarted) {
             Write-Record @{ kind = 'root-exited'; at = (Get-Date).ToString('o') }
@@ -69,7 +70,10 @@ try {
             $count++
         }
         Write-Record @{ kind = 'sample'; at = (Get-Date).ToString('o'); processCount = $ids.Count; tcpCount = $count }
-        Start-Sleep -Seconds 1
+        # Include collection time in the requested cadence. Slow system queries may
+        # still exceed one second; the per-record timestamps show the actual gaps.
+        $pauseMs = [int][Math]::Ceiling(1000 - ($timer.Elapsed.TotalMilliseconds - $sampleStartedMs))
+        if ($pauseMs -gt 0) { Start-Sleep -Milliseconds $pauseMs }
     }
     Write-Record @{ kind = 'end'; at = (Get-Date).ToString('o'); elapsedSeconds = $timer.Elapsed.TotalSeconds }
 } catch {

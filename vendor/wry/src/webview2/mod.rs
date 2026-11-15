@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 mod drag_drop;
+mod context_menu_policy;
 mod util;
 
 use std::{
@@ -565,6 +566,51 @@ impl InnerWebView {
   }
 
   #[inline]
+  unsafe fn filter_local_edit_menu(
+    items: &ICoreWebView2ContextMenuItemCollection,
+  ) -> windows::core::Result<bool> {
+    let mut count = 0;
+    items.Count(&mut count)?;
+    for index in (0..count).rev() {
+      let item = items.GetValueAtIndex(index)?;
+      let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
+      item.Kind(&mut kind)?;
+      let keep = if kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR {
+        true
+      } else if kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND {
+        let mut name = PWSTR::null();
+        item.Name(&mut name)?;
+        context_menu_policy::is_local_edit_command(&take_pwstr(name))
+      } else {
+        false
+      };
+      if !keep {
+        items.RemoveValueAtIndex(index)?;
+      }
+    }
+    // Remove leading, repeated and trailing separators after filtering.
+    items.Count(&mut count)?;
+    let mut index = 0;
+    let mut previous_separator = true;
+    while index < count {
+      let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
+      items.GetValueAtIndex(index)?.Kind(&mut kind)?;
+      let separator = kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
+      if separator && previous_separator {
+        items.RemoveValueAtIndex(index)?;
+        count -= 1;
+      } else {
+        previous_separator = separator;
+        index += 1;
+      }
+    }
+    if count > 0 && previous_separator {
+      items.RemoveValueAtIndex(count - 1)?;
+    }
+    Ok(count > 0)
+  }
+
+  #[inline]
   unsafe fn set_webview_settings(
     webview: &ICoreWebView2,
     attributes: &WebViewAttributes,
@@ -573,6 +619,28 @@ impl InnerWebView {
     let settings = webview.Settings()?;
     settings.SetIsStatusBarEnabled(false)?;
     settings.SetAreDefaultContextMenusEnabled(pl_attrs.default_context_menus)?;
+    if pl_attrs.default_context_menus {
+      if let Ok(menu_webview) = webview.cast::<ICoreWebView2_11>() {
+        let mut token = 0;
+        menu_webview.add_ContextMenuRequested(
+          &ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
+            if let Some(args) = args {
+              // Keep native clipboard/undo behavior, without OS online dictation,
+              // search, translation, sharing or newly introduced browser actions.
+              let filtered = args.MenuItems().and_then(|items| Self::filter_local_edit_menu(&items));
+              if !matches!(filtered, Ok(true)) {
+                args.SetHandled(true)?;
+              }
+            }
+            Ok(())
+          })),
+          &mut token,
+        )?;
+      } else {
+        // Old runtimes cannot filter items safely. Keyboard editing still works.
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+      }
+    }
     settings.SetIsZoomControlEnabled(attributes.zoom_hotkeys_enabled)?;
     settings.SetAreDevToolsEnabled(attributes.devtools)?;
     settings.SetIsScriptEnabled(!attributes.javascript_disabled)?;

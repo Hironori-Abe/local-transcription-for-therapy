@@ -6,6 +6,23 @@ use std::sync::{mpsc, Condvar, Weak};
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 static PENDING: Mutex<Option<Arc<Job>>> = Mutex::new(None);
 
+/// Headless integration entry for synthetic audio, compiled only in the test binary.
+#[cfg(test)]
+pub(super) fn test_prepared_cpu_audio(
+    paths: &GgmlSpeechPaths,
+    wav: &Path,
+    temp: PathBuf,
+) -> Result<Value, String> {
+    let key = Key::new(paths, wav.to_str().ok_or("test WAV path")?, "cpu", "turbo", "ja", None, None, true)?;
+    let mut prepared = Prepared::build_in(paths, key, temp, None, |_, _| Ok(wav.to_path_buf()))?;
+    let output = prepared.run(|_| {})?;
+    if !output.status.success() {
+        return Err(privacy_guard::output_error("事前準備経由の文字起こしに失敗しました", output.status.code(), output.stdout.len(), output.stderr.len()));
+    }
+    let json = fs::read(&prepared.out_json).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&json).map_err(|e| e.to_string())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileStamp {
     path: PathBuf,

@@ -378,6 +378,7 @@ Windows の whisper-cli / nemo-speech は argv をシステムのコードペー
 - ソースに当てる LoTT 独自パッチ（`scripts/patches/`、セットアップスクリプトが冪等に適用）:
   - `whisper-cpp-cli-utf8-model-path.patch`: モデルの存在確認を UTF-8 で行う
   - `nemo-speech-diarize-utf8-model-path.patch`: モデルパスを `u8string()` で渡す（Linux では値が変わらない）
+  - `nemo-speech-diarize-utf8-json-path.patch`: JSON の `file` も `u8string()` で出力する。日本語ユーザー名の `private-temp` で推論が成功しても JSON の読取りに失敗する問題を防ぐ。推論・時刻・話者の結果は変更しない。既存エンジンにも反映するにはセットアップスクリプトで再ビルドする
 - 日本語のフォルダ名にモデル・音声を置いて、両エンジンとも ASCII のパスと同一の結果になることを確認した
 - 応答ファイルにはモデルの絶対パスと固定の例文だけが入り、音声のファイル名は入らない。一時ディレクトリに置き、処理後に削除する（異常終了時は次回起動時に `cleanup_stale_private_temp_files` が回収）
 - nemo-speech はモデルの読み込みに失敗しても、パスの形をした引数ではダウンロードを試みない（日本語パスで失敗させた際にも確認）
@@ -493,7 +494,7 @@ resources/speech-engines/nemo/<backend>/nemo-speech(.exe)   + ggml ライブラ�
 | 話者数の指定 | モデル側で指定できない | 6.2 の後処理。精度が不足すれば C API の確率を使う方式へ進む |
 | 長尺の話者分離時間・preset品質 | 2026-10-01 Arc 140T実測: 11.7分音声は `v3-streaming` 64秒 / `v3-offline` 8.4秒、58分音声は `v3-offline` 32.8秒（`v3-streaming` 未測定）。preset間で話者結果が異なり、品質未評価 | `v3-offline` を採用（6.1）。話者結果の品質を評価する |
 | RADV の警告 | 「non-conformant」と表示されるが動作に問題は無かった | 表示だけの警告として扱う。ログで抑制するかは実装時に判断 |
-| Windows ビルド | CUDA 版・Vulkan 版は確認済み（8章）。日本語版 Windows 特有の問題（`/utf-8`、PATH の引用符）と、日本語パスの問題（7.1）に対処した | CPU 版のビルドは未確認 |
+| Windows ビルド | CUDA 版・Vulkan 版は確認済み（8章）。日本語版 Windows 特有の問題（`/utf-8`、PATH の引用符）と日本語パスの問題（7.1）に対処した。2026-11-14 に固定ソースから Whisper / NeMo の CPU 検証用ビルドも成功 | CPU 検証用エンジンで合成音声の推論経路を確認した。Vulkan GPU / NSIS インストーラー全体の実機確認は別途必要 |
 | 初期プロンプト | 現行アプリでもほぼ効いていない（5.2） | ggml 導入とは別に、現行経路の改善課題として扱う |
 
 ## 13. 参考

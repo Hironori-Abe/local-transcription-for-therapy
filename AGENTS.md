@@ -261,6 +261,8 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 - 話者分離の Nemotron 配置ポリシー、話者表示初期値
 - 保存形式（JSON / DOCX / XLSX）と出力表カラム
 - loopback 限定の原則。プライバシー境界なので、緩和する場合は必ず明示合意を取る
+- Windows WebView2 の `privacy_guard::configure_windows_webview_proxy` は全 window の `proxy_url` を `http://127.0.0.1:9` に設定し、Wry の既定ブラウザー引数を置き換えない。プライバシー方針の確認なく削除・上書きしない。この設定は OS の通信遮断ではなく、loopback 等の例外があるため通信ゼロを保証するものとして説明しない
+- Windows の WebView2 ネイティブ右クリックメニューは基本編集項目だけを許可し、未知の項目やオンライン機能を除外する。選択文字列を読んだりログへ出したりせず、キーボード編集を維持する。緩和・削除する場合はプライバシー方針を確認する
 
 ## Output and Save Formats
 

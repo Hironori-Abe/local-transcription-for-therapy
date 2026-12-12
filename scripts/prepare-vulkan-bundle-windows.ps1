@@ -3,9 +3,9 @@
     Vulkan 版インストーラーに同梱する音声 ggml エンジンと、ビルド用の Python を用意する。
 
 .DESCRIPTION
-    scripts\setup-build-tools.bat --vulkan から呼ばれる。単独でも実行できる。
+    scripts\setup-build-tools.bat から呼ばれる（-PythonOnly は scripts\setup-dev.bat から）。単独でも実行できる。
 
-      powershell -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1 [-SkipEngines] [-SkipPython] [-WhisperOnly]
+      powershell -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1 [-SkipEngines] [-SkipPython] [-WhisperOnly] [-PythonOnly]
 
     配置先（いずれも git 管理外）:
       src-tauri\resources\speech-engines\{whisper,nemo}\  whisper.cpp / NeMo-Speech.cpp の Vulkan 版（固定 commit からビルド）
@@ -23,7 +23,10 @@
 param(
     [switch]$SkipEngines,
     [switch]$SkipPython,
-    [switch]$WhisperOnly
+    [switch]$WhisperOnly,
+    # ビルド用 Python だけを用意する（エンジンのビルドと Vulkan ローダーの配置をしない）。
+    # scripts\setup-dev.bat が LGPL ffmpeg の取得に使う
+    [switch]$PythonOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,6 +40,8 @@ $LegacyLlamaDir = Join-Path $Resources 'llama-server-vulkan'
 
 $PythonVersion = '3.12.10'
 $PythonZipUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
+# python.org が公開する SPDX（python-<版>-embed-amd64.zip.spdx.json）の SHA-256。版を変えるときは同時に直す
+$PythonZipSha256 = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
 # setup-build-tools.bat がこのパスを参照する。変えるときは両方を直す
 $BuildPythonDir = Join-Path $Work "python-$PythonVersion-build"
 
@@ -75,6 +80,7 @@ function Copy-VcRuntime([string]$Dest) {
 }
 
 # ---- 1. whisper.cpp / NeMo-Speech.cpp（Vulkan） ---------------------------------
+if ($PythonOnly) { $SkipEngines = $true }
 if (-not $SkipEngines) {
     $engineLabel = if ($WhisperOnly) { 'whisper.cpp（Vulkan）' } else { 'whisper.cpp / NeMo-Speech.cpp（Vulkan）' }
     Log "ggml エンジン $engineLabel をビルドして同梱先へ配置"
@@ -124,7 +130,7 @@ function Install-VulkanLoader {
     Remove-Item -Recurse -Force $extract
     Log "Vulkan ローダーを配置: $VulkanLoaderDir"
 }
-Install-VulkanLoader
+if (-not $PythonOnly) { Install-VulkanLoader }
 
 # ---- 2. ビルド用 Python（同梱しない。標準ライブラリのみ） ------------------------
 if (Test-Path $LegacyLlamaDir) {
@@ -142,6 +148,12 @@ if (-not $SkipPython -and -not (Test-Path (Join-Path $BuildPythonDir 'python.exe
     New-Item -ItemType Directory -Force $tmp | Out-Null
     $zip = Join-Path $Work "python-$PythonVersion-embed-amd64.zip"
     if (-not (Test-Path $zip)) { Get-File $PythonZipUrl $zip }
+    $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+    if ($actual -ne $PythonZipSha256) {
+        Remove-Item -Force $zip
+        Remove-Item -Recurse -Force $tmp
+        throw "ビルド用 Python の SHA-256 が一致しません（期待 $PythonZipSha256 / 実際 $actual）。キャッシュを削除しました。"
+    }
     Expand-Archive -Path $zip -DestinationPath $tmp
     Move-Item $tmp $BuildPythonDir
 }

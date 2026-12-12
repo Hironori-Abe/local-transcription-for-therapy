@@ -55,7 +55,7 @@ src-tauri\target\release\bundle\nsis\Local Transcription for Therapy_X.Y.Z_x64-s
 | 対象 | 保存先 | 備考 |
 | ---- | ------ | ---- |
 | whisper.cpp / NeMo-Speech.cpp の Vulkan ビルド | `src-tauri/resources/speech-engines/{whisper,nemo}/` | `scripts/prepare-vulkan-bundle-windows.ps1`。固定 commit からビルド。Editor 版は `-WhisperOnly`（whisper.cpp のみ） |
-| ビルド用 Python 3.12 embeddable | `%LOCALAPPDATA%\lott-ggml-speech-build\python-3.12.10-build\` | **アプリには同梱しない**。ffmpeg 取得・ライセンス収集・成果物整理に標準ライブラリだけを使う |
+| ビルド用 Python 3.12 embeddable | `%LOCALAPPDATA%\lott-ggml-speech-build\python-3.12.10-build\` | **アプリには同梱しない**。zip は SHA-256（`prepare-vulkan-bundle-windows.ps1` の `PythonZipSha256`）を照合する。ffmpeg 取得・ライセンス収集・成果物整理に標準ライブラリだけを使う |
 | LGPL ffmpeg（Full 版のみ） | `src-tauri/resources/ffmpeg/ffmpeg.exe` | `scripts/setup_ffmpeg_lgpl.py`（BtbN `lgpl` build の**固定版**。タグ・アセット名・SHA-256 を固定し、一致しなければ失敗する。取得済みアーカイブは `%LOCALAPPDATA%\lott-ggml-speech-build\ffmpeg-cache\` に保存して再利用） |
 | VC++ ランタイム | 各エンジン実行ファイルの隣 | VC++ 再頒布パッケージが未導入の PC でも動かすため |
 

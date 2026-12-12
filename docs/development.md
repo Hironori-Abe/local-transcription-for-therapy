@@ -21,8 +21,8 @@
 プロジェクト直下で、次の順に実行します。
 
 ```bat
-rem 1. 音声エンジン（whisper.cpp / NeMo-Speech.cpp の Vulkan ビルド）とモデルの取得
-powershell -ExecutionPolicy Bypass -File scripts\setup-ggml-speech-windows.ps1
+rem 1. 開発環境のセットアップ（npm パッケージ、音声エンジンのビルドとモデル取得、LGPL ffmpeg の取得）
+scripts\setup-dev.bat
 
 rem 2. Full 版の開発起動
 scripts\run-dev.bat
@@ -31,13 +31,16 @@ rem Editor 版の開発起動
 scripts\run-dev-editor.bat
 ```
 
+- `setup-dev.bat` は `setup-dev.sh` の Windows 版です。前提ツール（Node.js / npm、cargo、Git、VS 2022 Build Tools）を確認し、`npm install`（ルートと `frontend`）、`setup-ggml-speech-windows.ps1`、`setup_ffmpeg_lgpl.py` を順に実行します。前提ツールの導入はしません（不足していれば `winget` のコマンドを表示して止まります）。Vulkan SDK の確認は `setup-ggml-speech-windows.ps1` が行います。
+- `setup-dev.bat` のオプション: `--editor`（Editor 版に必要なものだけ。whisper.cpp のみで、NeMo と ffmpeg は取得しない）/ `--skip-npm` / `--skip-engines` / `--skip-models` / `--skip-ffmpeg` / `--no-hold`。
+- ffmpeg の取得には、ビルド用の Python 3.12 embeddable（`%LOCALAPPDATA%\lott-ggml-speech-build\python-3.12.10-build\`。SHA-256 を照合して配置。アプリには同梱しない）を使います。PATH 上の `python` は Microsoft Store の仮のファイルであることがあるため使いません。
 - `setup-ggml-speech-windows.ps1` は固定 commit からエンジンをビルドし、`python_sidecar\speech-engines\{whisper,nemo}\` へ配置します。モデルは固定 revision から取得して SHA-256 を検証し、`python_sidecar\models\` へ配置します。ネットワークを使うのはこのセットアップ時だけです。詳細は [ggml-speech-engine-design.md](ggml-speech-engine-design.md) を参照してください。
-- ビルド用の作業場所は `%LOCALAPPDATA%\lott-ggml-speech-build` です。
-- `run-dev.bat` は Angular dev server（`127.0.0.1:4200`）と `tauri dev`（`tauri.dev.windows.override.json`）を起動します。エンジンが未配置なら案内を表示して終了します。
+- ビルド用の作業場所は `%LOCALAPPDATA%\lott-ggml-speech-build` です。ただし、そのパスに空白（全角スペースを含む）がある場合は `%SystemDrive%\lott-ggml-speech-build`（通常 `C:\lott-ggml-speech-build`）を使います。ninja が Vulkan シェーダー生成ツールを `cmd.exe /C` で引用符なしに起動し、cmd は全角スペースでも区切るため、利用者名に空白がある PC では Vulkan 版のビルドが失敗するからです。`LOTT_GGML_BUILD_DIR` 環境変数で明示もできます（空白を含まないパス）。ビルド用 Python と ffmpeg のキャッシュは従来どおり `%LOCALAPPDATA%\lott-ggml-speech-build` に置きます。
+- `run-dev.bat` は Angular dev server（`127.0.0.1:4200`。起動済みなら再利用し、応答するまで最大90秒待つ）と `tauri dev`（`tauri.dev.windows.override.json`）を起動します。エンジン・npm パッケージ・cargo が無ければ案内を表示して終了し、LGPL ffmpeg が無ければ警告します。
 - `run-dev-editor.bat` は Editor 用の Angular dev server（`127.0.0.1:4203`）と `tauri.editor.windows.override.json` + `tauri.editor.dev.windows.override.json` で起動します。
 - `run-dev.bat` のオプション: `--no-hold`（終了時に待機しない）/ `--cpu`（`LOTT_DEV_FORCE_CPU=1` を設定。GPU を無いものとして CPU で動かす。開発ビルドだけで有効で、リリースビルドでは無視されます。画面に「開発オプション: CPU強制」と表示されます）。`run-dev.sh` も `--cpu` を受け付けます。
 - 開発用の Angular dev server は `127.0.0.1` にだけ bind します。
-- 音声デコードに使う LGPL 構成 ffmpeg は、`python scripts\setup_ffmpeg_lgpl.py` で取得します（`run-dev.bat` の案内も参照）。取得するのは BtbN の日付付き autobuild の固定版で、SHA-256 が一致しないと失敗します。固定先が削除されて 404 になった場合の更新手順は [release-build-windows.md](release-build-windows.md) の「FFmpeg 固定版の更新」を参照してください。
+- 音声デコードに使う LGPL 構成 ffmpeg は、`setup-dev.bat` が `scripts\setup_ffmpeg_lgpl.py` で `src-tauri\resources\ffmpeg\` へ取得します。取得するのは BtbN の日付付き autobuild の固定版で、SHA-256 が一致しないと失敗します。固定先が削除されて 404 になった場合の更新手順は [release-build-windows.md](release-build-windows.md) の「FFmpeg 固定版の更新」を参照してください。
 
 ### Linux（未検証）
 

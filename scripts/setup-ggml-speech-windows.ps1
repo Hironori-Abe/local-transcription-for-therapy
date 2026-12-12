@@ -46,7 +46,27 @@ if (-not $env:VULKAN_SDK) {
 }
 $ModelsDir = Join-Path $RepoRoot 'python_sidecar\models'
 $Work = Join-Path $env:LOCALAPPDATA 'lott-ggml-speech-build'
+# ninja はビルド手順（Vulkan シェーダーの生成など）を cmd.exe /C "<exe> ..." で実行し、exe のパスを引用符で囲まない。
+# cmd は半角スペースだけでなく全角スペース（U+3000）でも区切るため、利用者名に空白を含む PC
+# （例: C:\Users\山田　太郎）では生成ツールを起動できず Vulkan 版のビルドが失敗する。
+# その場合は空白を含まない場所で作業する。LOTT_GGML_BUILD_DIR で明示もできる。
+if ($env:LOTT_GGML_BUILD_DIR) {
+    $Work = $env:LOTT_GGML_BUILD_DIR
+} elseif ($Work -match '\s') {
+    $Work = Join-Path $env:SystemDrive 'lott-ggml-speech-build'
+    Write-Host "[ggml-speech] 作業場所のパスに空白が含まれるため、代わりに $Work を使います（LOTT_GGML_BUILD_DIR で変更可）。"
+}
+if ($Work -match '\s') { throw "ビルドの作業場所に空白を含まないパスを指定してください（LOTT_GGML_BUILD_DIR）: $Work" }
 $Logs = Join-Path $Work 'logs'
+# 利用者名に ASCII 以外の文字がある PC では TEMP が C:\Users\山田　~1\... のようになる。vcpkg のビルド環境では
+# この TEMP のまま cl /Z7（デバッグ情報付き。abseil などの依存ライブラリ）が
+# 「D8050: デバッグ レコードにコマンド ラインを取得できませんでした」で失敗するため、このプロセス内だけ作業場所の下へ移す。
+if (($env:TEMP -match '[^\x21-\x7E]') -or ($env:TMP -match '[^\x21-\x7E]')) {
+    $buildTemp = Join-Path $Work 'tmp'
+    New-Item -ItemType Directory -Force $buildTemp | Out-Null
+    $env:TEMP = $buildTemp
+    $env:TMP = $buildTemp
+}
 if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
 
 # ---- 固定バージョン（Linux 版と同じ） ------------------------------------------

@@ -126,6 +126,25 @@ if errorlevel 1 (
   )
 )
 for /f "delims=" %%i in ('cargo tauri -V') do echo [OK] %%i
+
+:: --- npm check / frontend packages ---
+:: beforeBuildCommand (npm --prefix frontend run build) needs frontend\node_modules.
+where npm >nul 2>&1
+if errorlevel 1 (
+  echo [ERROR] npm was not found.
+  echo         Install Node.js LTS first:
+  echo           winget install OpenJS.NodeJS.LTS
+  goto :hold_error
+)
+if not exist "frontend\node_modules" (
+  echo [INFO] frontend\node_modules is missing. Running npm install for the frontend...
+  call npm --prefix frontend install
+  if errorlevel 1 (
+    echo [ERROR] npm install for the frontend failed.
+    goto :hold_error
+  )
+)
+echo [OK] frontend npm packages
 echo.
 
 :: --- Speech engines / build-only Python ---

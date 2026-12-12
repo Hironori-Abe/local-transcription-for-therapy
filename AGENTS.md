@@ -84,16 +84,15 @@ CUDA 版・AMD (ROCm) 版・CPU 版、Python サイドカー、faster-whisper、
 現行の対象 OS は Windows です。推奨フロー:
 
 ```bat
-rem 1. ggml 音声エンジン（whisper.cpp / NeMo-Speech.cpp）のビルドとモデル取得（固定 commit・SHA-256 検証）
-powershell -ExecutionPolicy Bypass -File scripts\setup-ggml-speech-windows.ps1
+rem 1. セットアップ（npm install、ggml 音声エンジンのビルドとモデル取得〔固定 commit・SHA-256 検証〕、LGPL ffmpeg の取得）
+scripts\setup-dev.bat        rem Editor 版だけなら --editor
 
-rem 2. LGPL ffmpeg の取得（音声デコード用）
-python scripts\setup_ffmpeg_lgpl.py
-
-rem 3. 開発起動
+rem 2. 開発起動
 scripts\run-dev.bat          rem Full 版
 scripts\run-dev-editor.bat   rem Editor 版
 ```
+
+- `setup-dev.bat` のオプション: `--editor --skip-npm --skip-engines --skip-models --skip-ffmpeg --no-hold`。中身は `npm install`（ルートと `frontend`）→ `setup-ggml-speech-windows.ps1` → ビルド用 Python（`prepare-vulkan-bundle-windows.ps1 -PythonOnly`）で `setup_ffmpeg_lgpl.py`。前提ツールは確認だけで導入しない。PATH 上の `python` は Microsoft Store の仮のファイルのことがあるため使わない
 
 前提環境:
 
@@ -306,7 +305,7 @@ Tauri build 設定:
 
 - **ビルドは `scripts/setup-build-tools.bat` を実行するだけ**。前提確認・音声エンジンの準備・LGPL ffmpeg 取得・ライセンス収集・`cargo tauri build` を一括で行う
 - **ビルド時にインターネット接続が必要**（エンジンのソース取得、ビルド用 Python、ffmpeg）。取得済みの場合はスキップされる
-- ビルド用 Python（3.12 embeddable）は `%LOCALAPPDATA%\lott-ggml-speech-build\python-3.12.10-build\` に置く。アプリには同梱せず、`setup_ffmpeg_lgpl.py`・`collect_licenses.py --no-python`・`collect_release_artifacts.py` にだけ使う。`PYTHON_VERSION` は `scripts/prepare-vulkan-bundle-windows.ps1` で管理し、`setup-build-tools.bat` の参照パスと同時に直す
+- ビルド用 Python（3.12 embeddable）は `%LOCALAPPDATA%\lott-ggml-speech-build\python-3.12.10-build\` に置く。アプリには同梱せず、`setup_ffmpeg_lgpl.py`・`collect_licenses.py --no-python`・`collect_release_artifacts.py` にだけ使う。`PythonVersion` と zip の SHA-256（`PythonZipSha256`。python.org の SPDX の値）は `scripts/prepare-vulkan-bundle-windows.ps1` で管理し、`setup-build-tools.bat` / `setup-dev.bat` の参照パスと同時に直す
 - **バージョン番号は `src-tauri/tauri.conf.json` の `version` フィールドで管理**。ビルド出力ファイル名（`*_x64-setup.exe`）に反映されるためリリース前に更新する
 - **NSIS フックは `src-tauri/nsis/full-hooks.nsh`**（Full 版）/ `editor-hooks.nsh`（Editor 版）。旧版が作った実行時ポリシーマーカーや旧実行ファイルは上書きインストール時に削除する。バックグラウンド更新（`/UPDATE`）ではアンインストール時のクリーンアップを省略する
 - 詳細は `docs/release-build-windows.md` を参照

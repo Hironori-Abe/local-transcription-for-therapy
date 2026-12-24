@@ -9,7 +9,7 @@
 > 依存やバージョンを更新した場合は、該当行とチェックリストを再確認すること。
 > 本ファイルは法的助言ではありません。
 
-最終更新: 2026-10-25
+最終更新: 2026-12-24
 
 ---
 
@@ -62,6 +62,7 @@
 | クレート | ライセンス | 義務 / 注意 |
 |---|---|---|
 | tauri / tauri-plugin-dialog / tauri-build | MIT / Apache-2.0 | 著作権＋本文同梱 |
+| glib 0.18.5（Linux の GTK 3 / WebKitGTK で使用） | MIT | RUSTSEC-2024-0429 の上流修正を移植。出典とソースは `vendor/glib/`、ライセンス本文は `licenses/manual/glib-0.18.5-LICENSE.txt` |
 | serde / serde_json | MIT / Apache-2.0 | 著作権＋本文同梱 |
 | zip（読み書き・AES ZIP 書き込み） | MIT | 著作権＋本文同梱 |
 | aes / cbc / hmac / cfb / sha2 / getrandom（暗号化保存・モデル検証） | MIT / Apache-2.0 | 著作権＋本文同梱 |

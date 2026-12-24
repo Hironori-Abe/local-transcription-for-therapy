@@ -72,3 +72,5 @@ custom-protocol = ["tauri/custom-protocol"]
 # 上流で同等の設定が公開されたら crates.io 版へ戻す。
 [patch.crates-io]
 wry = { path = "../vendor/wry" }
+# Backport of the upstream VariantStrIter fix; see vendor/glib/LOTT_PATCH.md.
+glib = { path = "../vendor/glib" }

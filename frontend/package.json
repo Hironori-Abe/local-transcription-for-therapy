@@ -1,6 +1,6 @@
 {
   "name": "lott-frontend",
-  "version": "0.9.9",
+  "version": "0.9.10",
   "private": true,
   "scripts": {
     "start": "ng serve --host 127.0.0.1 --port 4200",

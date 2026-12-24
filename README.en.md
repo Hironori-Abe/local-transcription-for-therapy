@@ -157,7 +157,7 @@ Japanese, English, Chinese, Hindi, Telugu, Bengali, Kannada, Korean, Arabic, Ger
 
 ## Documentation
 
-- Latest release notes (Japanese): [v0.9.9](docs/release-notes-v0.9.9.md)
+- Latest release notes (Japanese): [v0.9.10](docs/release-notes-v0.9.10.md)
 - Changelog (Japanese): [CHANGELOG.md](CHANGELOG.md)
 - Plain-language privacy guide for non-engineers (Japanese): [docs/privacy-guide.md](docs/privacy-guide.md)
 - Offline verification steps (Japanese): [docs/offline-verification.md](docs/offline-verification.md)

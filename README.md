@@ -157,7 +157,7 @@ IME が `Ctrl+Shift+Space` を使う環境では `Ctrl+Shift+P` をお使いく�
 
 ## ドキュメント
 
-- 最新のリリースノート: [v0.9.9](docs/release-notes-v0.9.9.md)
+- 最新のリリースノート: [v0.9.10](docs/release-notes-v0.9.10.md)
 - 変更履歴: [CHANGELOG.md](CHANGELOG.md)
 - プライバシー説明（非エンジニア向け）: [docs/privacy-guide.md](docs/privacy-guide.md)
 - オフライン動作の確認手順: [docs/offline-verification.md](docs/offline-verification.md)

@@ -3,7 +3,7 @@
 配布は NSIS インストーラーで行います。Full 版（Vulkan。GPU が無ければ CPU）と Editor 版の2系統です。
 インストーラーに Python・LLM（llama-server / Gemma）は含みません。ggml 音声エンジン（whisper.cpp、Full 版は NeMo-Speech.cpp も）と LGPL 構成の ffmpeg を同梱し、モデルは初回起動後にアプリのセットアップ画面から取得します。
 
-Linux の配布ビルドは今後対応予定です（[release-build-linux.md](release-build-linux.md) は現状旧構成の記録）。
+Linux 版の AppImage と deb は、利用者自身が Docker でビルドすることを前提にしています。[Linux 版のビルド手順](release-build-linux.md)
 
 ---
 

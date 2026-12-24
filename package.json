@@ -1,7 +1,7 @@
 {
   "name": "lott",
   "private": true,
-  "version": "0.9.9",
+  "version": "0.9.10",
   "scripts": {
     "setup": "npm install && npm --prefix frontend install",
     "frontend:dev": "npm --prefix frontend run start",

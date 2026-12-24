@@ -9,6 +9,32 @@
 
 ## [Unreleased]
 
+## [0.9.10]
+
+文字起こし開始までの待ち時間を短縮し、会話データの保護と依存ライブラリのセキュリティ対策を強化した。[リリースノート](docs/release-notes-v0.9.10.md)
+
+### 追加
+
+- Full 版で、音声ファイルの選択後に音声変換と Whisper の初期化を先行できるようにした。文字起こしは利用者が開始した時点で実行し、音声や設定が変わった場合は古い準備結果を破棄する。
+- Windows の開発用セットアップを `scripts/setup-dev.bat` にまとめ、LoTT と関連プロセスの TCP 接続を記録できる検証用スクリプトを追加した。
+
+### 変更
+
+- 氏名・地名などの注意喚起辞書を拡充し、敬称の付いていないカタカナの人名も検出しやすくした。
+- Angular / Angular CLI / Angular Material / CDK を 21 から 22 に更新した。Tauri を 2.11.1、ローカルパッチ付き Wry を 0.55.1 に更新し、ZIP の読み書きを `zip` 9.0.5 に統合した。
+
+### 修正
+
+- Windows のユーザー名などに日本語が含まれる環境で、NeMo-Speech.cpp の話者分離結果の JSON を読み込めない問題を修正した。空白を含むユーザーパスでも音声エンジンの開発ビルドが動くよう、作業フォルダの扱いを見直した。
+- Linux AppImage のビルドで、GTK の起動スクリプトが X11 を強制する場合にだけ、Wayland / X11 と日本語入力の補正を必須にした。
+
+### セキュリティ
+
+- Windows で異常終了時の本体ヒープ収集を抑止し、音声エンジンと ffmpeg のエラー報告対策を強化した。Linux では本体のコアダンプを禁止し、子プロセスにもメモリ領域をダンプから除外する設定を引き継ぐ。
+- Windows WebView2 の外向き通信を抑えるプロキシ設定を適用し、右クリックメニューを基本編集操作に限定した。
+- 音声エンジンと ffmpeg がプロキシ経由で通信することを抑止し、モデル入力をローカルの通常ファイルに限定した。エンジンの失敗時は生の診断出力を画面に出さず、モデル取得は HTTPS に限定した。
+- Linux の Rust `glib` 0.18.5 に上流の修正をバックポートした（RUSTSEC-2024-0429）。開発・ビルド用 Node.js の最低バージョンを引き上げ、Linux AppImage に同梱する Brotli デコーダを修正版へ更新して梱包前の検査を加えた（CVE-2026-111497）。
+
 ## [0.9.9] - 2026-10-06
 
 音声エンジンを whisper.cpp と NeMo-Speech.cpp（Vulkan）へ全面的に置き換えたリリース。Python サイドカー、Gemma 4 による AI 校正・全体校正、CUDA / AMD (ROCm) / CPU 版を廃止し、配布を Full 版と Editor 版の2つに整理した（ビルド済みの配布は Windows。Linux は利用者自身のビルドを前提とする）。校正は「Whisper に句読点付きの書き方をまねさせる」方式と、日本語のローカルルール、氏名・地名の注意喚起の組み合わせになった。
@@ -334,7 +360,8 @@ v0.9.0 からのメンテナンスリリース。アプリの基本機能（文�
 - セグメント表の編集・句点での分割・セグメント単位の音声再生。
 - Word（.docx）/ Excel（.xlsx）/ JSON 形式での保存。
 
-[Unreleased]: https://github.com/Hironori-Abe/local-transcription-for-therapy/compare/v0.9.9...HEAD
+[Unreleased]: https://github.com/Hironori-Abe/local-transcription-for-therapy/compare/v0.9.10...HEAD
+[0.9.10]: https://github.com/Hironori-Abe/local-transcription-for-therapy/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/Hironori-Abe/local-transcription-for-therapy/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/Hironori-Abe/local-transcription-for-therapy/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/Hironori-Abe/local-transcription-for-therapy/compare/v0.9.6...v0.9.7

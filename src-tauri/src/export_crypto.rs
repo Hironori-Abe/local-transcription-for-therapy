@@ -8,8 +8,8 @@ use sha2::{Digest, Sha512};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use zip2::write::SimpleFileOptions;
-use zip2::{AesMode, CompressionMethod, ZipWriter};
+use zip::write::SimpleFileOptions;
+use zip::{AesMode, CompressionMethod, ZipWriter};
 
 const SPIN_COUNT: u32 = 100_000;
 const SEGMENT_SIZE: usize = 4096;
@@ -432,8 +432,8 @@ fn replace_file(source: &Path, destination: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::io::Read;
-    use zip::{write::FileOptions, CompressionMethod, ZipWriter};
-    use zip2::ZipArchive;
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    use zip::ZipArchive;
 
     const TEST_PASSWORD: &str = "correct horse battery staple";
 
@@ -457,7 +457,7 @@ mod tests {
 
     fn test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-        let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for (name, data) in entries {
             archive.start_file(*name, options).expect("start OOXML entry");
             archive.write_all(data).expect("write OOXML entry");

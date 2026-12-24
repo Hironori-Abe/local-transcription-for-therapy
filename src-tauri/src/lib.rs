@@ -20,7 +20,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-use zip::{write::FileOptions, CompressionMethod, ZipWriter};
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 mod ggml_speech;
 mod speech_preparation;
@@ -2377,7 +2377,7 @@ fn write_transcription_docx(request: &SaveTranscriptionDocxRequest) -> Result<()
 
     // ZIP はメモリ上で組み立てる。保存先へは完成後に（パスワードがあれば暗号文だけを）書く。
     let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     zip.start_file("[Content_Types].xml", options)
         .map_err(|e| format!("DOCX 書き込みに失敗しました: {e}"))?;
@@ -2505,7 +2505,7 @@ fn write_transcription_xlsx(request: &SaveTranscriptionXlsxRequest) -> Result<()
 
     // ZIP はメモリ上で組み立てる。保存先へは完成後に（パスワードがあれば暗号文だけを）書く。
     let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     zip.start_file("[Content_Types].xml", options)
         .map_err(|e| format!("XLSX 書き込みに失敗しました: {e}"))?;
@@ -5394,7 +5394,7 @@ mod tests {
 
     fn read_aes_zip_entry(path: &Path, name: &str) -> String {
         use std::io::Read;
-        let mut archive = zip2::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
         let mut entry = archive
             .by_name_decrypt(name, EXPORT_TEST_PASSWORD.as_bytes())
             .unwrap();

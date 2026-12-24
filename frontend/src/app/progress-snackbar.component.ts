@@ -1,4 +1,4 @@
-import { Component, inject } from '@angular/core';
+import { Component, inject, ChangeDetectionStrategy } from '@angular/core';
 import { MAT_SNACK_BAR_DATA } from '@angular/material/snack-bar';
 import { Signal } from '@angular/core';
 
@@ -14,6 +14,7 @@ export interface ProgressSnackbarData {
       <span class="progress-snackbar-text">{{ data.statusText() }}</span>
     </div>
   `,
+  changeDetection: ChangeDetectionStrategy.Eager,
   styles: [`
     .progress-snackbar-container {
       display: flex;

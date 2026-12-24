@@ -27,7 +27,7 @@
 ## Stack
 
 - App shell: Tauri 2 (Rust)
-- Frontend: Angular 21 + Angular Material
+- Frontend: Angular 22 + Angular Material
 - ASR: whisper.cpp（ggml。Whisper large-v3-turbo + Silero VAD。Vulkan ビルドを同梱）
 - Diarization: NeMo-Speech.cpp + Nemotron-3-Diarization（ggml。Vulkan ビルドを同梱）
 - GPU: NVIDIA / AMD / Intel を Vulkan で共通に扱う。Vulkan の GPU が無い場合は CPU で動かす

@@ -148,7 +148,7 @@ Japanese, English, Chinese, Hindi, Telugu, Bengali, Kannada, Korean, Arabic, Ger
 
 ## Technology Stack
 
-- Desktop: Tauri 2 (Rust) / Frontend: Angular 21 + Angular Material
+- Desktop: Tauri 2 (Rust) / Frontend: Angular 22 + Angular Material
 - Transcription: whisper.cpp (Whisper large-v3-turbo, Silero VAD; Vulkan build bundled)
 - Speaker diarization: NeMo-Speech.cpp + Nemotron-3-Diarization (Vulkan build bundled)
 - Proofreading: guiding punctuation and fillers with an example sentence for Whisper, local Rust rules, and proper-noun warnings. No LLM is used

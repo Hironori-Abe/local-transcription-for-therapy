@@ -16,12 +16,12 @@ tauri-build = { version = "2", features = [] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2.11.1", features = [] }
 # Linux の AppImage では、同梱 GTK3 の翻訳カタログや xdg-user-dirs の表示環境が
 # ホストのデスクトップ環境と一致しないことがある。XDG Desktop Portal を使うと、
 # ホスト側のファイル選択 UI と user-dirs 設定を利用できる。Windows/macOS では
 # 従来の既定バックエンドを維持する（下の target-specific dependency を参照）。
-zip = { version = "0.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["aes-crypto", "deflate"] }
 encoding_rs = "0.8"
 regex = "1"
 # Vulkan の GPU 一覧（ggml エンジンの GPU 選択用）。ローダーは実行時に動的に読み込む（無い環境でも起動できる）
@@ -35,8 +35,6 @@ hmac = "0.12"
 cfb = "0.10"
 getrandom = "0.2"
 base64 = "0.22"
-# zip 0.6 は AES ZIP を書けないため、書き込み専用に 2.x を別名で使う
-zip2 = { package = "zip", version = "2", default-features = false, features = ["aes-crypto", "deflate"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -70,6 +68,7 @@ custom-protocol = ["tauri/custom-protocol"]
 # WebView2 のクラッシュダンプが Microsoft へ自動送信されないよう、
 # EnvironmentOptions を設定する最小パッチを適用した Wry。
 # WebKitGTK の JavaScript 実行は非推奨 API を evaluate_javascript に置換（詳細は vendor/wry/LOTT_PATCH.md）。
+# tauri-runtime-wry 2.11.1 が要求する Wry 0.55 系の 0.55.1 に対応。更新時はパッチ適用を確認する。
 # 上流で同等の設定が公開されたら crates.io 版へ戻す。
 [patch.crates-io]
 wry = { path = "../vendor/wry" }

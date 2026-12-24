@@ -12,15 +12,15 @@
     "pretest": "node ../scripts/check-node-security.cjs"
   },
   "dependencies": {
-    "@angular/animations": "^21.2.17",
-    "@angular/cdk": "^21.2.0",
-    "@angular/cdk-experimental": "^21.2.6",
-    "@angular/common": "^21.2.17",
-    "@angular/compiler": "^21.2.17",
-    "@angular/core": "^21.2.17",
-    "@angular/forms": "^21.2.17",
-    "@angular/material": "^21.2.0",
-    "@angular/platform-browser": "^21.2.17",
+    "@angular/animations": "^22.3.4",
+    "@angular/cdk": "^22.3.4",
+    "@angular/cdk-experimental": "^22.3.4",
+    "@angular/common": "^22.3.4",
+    "@angular/compiler": "^22.3.4",
+    "@angular/core": "^22.3.4",
+    "@angular/forms": "^22.3.4",
+    "@angular/material": "^22.3.4",
+    "@angular/platform-browser": "^22.3.4",
     "@fontsource/material-symbols-outlined": "^5.2.42",
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/plugin-dialog": "^2.0.0",
@@ -30,10 +30,10 @@
     "zone.js": "~0.15.0"
   },
   "devDependencies": {
-    "@angular-devkit/build-angular": "^21.2.0",
-    "@angular/cli": "^21.2.0",
-    "@angular/compiler-cli": "^21.2.17",
-    "typescript": "~5.9.3"
+    "@angular/build": "^22.3.2",
+    "@angular/cli": "^22.3.2",
+    "@angular/compiler-cli": "^22.3.4",
+    "typescript": "~6.0.0"
   },
   "engines": {
     "node": "^22.23.4 || ^24.22.1 || ^26.12.1"

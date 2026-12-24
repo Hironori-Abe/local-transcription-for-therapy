@@ -148,7 +148,7 @@ IME が `Ctrl+Shift+Space` を使う環境では `Ctrl+Shift+P` をお使いく�
 
 ## 技術スタック
 
-- デスクトップ: Tauri 2（Rust）/ フロントエンド: Angular 21 + Angular Material
+- デスクトップ: Tauri 2（Rust）/ フロントエンド: Angular 22 + Angular Material
 - 文字起こし: whisper.cpp（Whisper large-v3-turbo・Silero VAD。Vulkan ビルドを同梱）
 - 話者分離: NeMo-Speech.cpp + Nemotron-3-Diarization（Vulkan ビルドを同梱）
 - 文章校正: Whisper への例文による句読点・フィラーの誘導と、Rust のローカルルール、固有名詞の注意喚起。LLM は使いません

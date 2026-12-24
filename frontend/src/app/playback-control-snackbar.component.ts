@@ -1,4 +1,4 @@
-import { Component, inject } from '@angular/core';
+import { Component, inject, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MatButtonModule } from '@angular/material/button';
 import { MAT_SNACK_BAR_DATA } from '@angular/material/snack-bar';
@@ -53,6 +53,7 @@ const ICON_BASE_STYLE = `
       </button>
     </div>
   `,
+  changeDetection: ChangeDetectionStrategy.Eager,
   styles: [`
     .playback-snackbar-container {
       display: flex;

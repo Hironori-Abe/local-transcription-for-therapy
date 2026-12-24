@@ -1,6 +1,6 @@
-# LoTT patch to Wry 0.54.4
+# LoTT patch to Wry 0.55.1
 
-This directory is the crates.io source for Wry 0.54.4 with the local changes
+This directory is the crates.io source for Wry 0.55.1 with the local changes
 described below.
 
 LoTT sets `CoreWebView2EnvironmentOptions::IsCustomCrashReportingEnabled` to

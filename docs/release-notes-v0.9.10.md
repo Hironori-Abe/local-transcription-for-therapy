@@ -10,9 +10,11 @@ v0.9.10 では、文字起こしの事前準備を追加し、注意喚起辞書
 | --- | --- | --- |
 | `LoTT-v0.9.10-windows-x64-vulkan-setup.exe` | Windows 10 / 11 x64 | Full 版。Vulkan 対応 GPU を利用でき、GPU がなければ CPU で処理します |
 | `LoTT-v0.9.10-windows-x64-editor-setup.exe` | Windows 10 / 11 x64・GPU 不要 | Editor 版。文字起こし済み JSON の読込・編集・書き出し向けです |
+| `LoTT-v0.9.10-linux-x64-vulkan.AppImage` / `.deb` | Linux x64 | Full 版。Vulkan 対応 GPU を利用でき、GPU がなければ CPU で処理します |
+| `LoTT-v0.9.10-linux-x64-editor.AppImage` / `.deb` | Linux x64 | Editor 版。文字起こし済み JSON の読込・編集・書き出し向けです |
 | `SHA256SUMS.txt` | 共通 | 配布ファイルの SHA-256 チェックサムです |
 
-Linux 版は Ubuntu 24.04 の Docker 環境でビルドし、AppImage または deb を利用します。リポジトリ直下で Full 版は `bash scripts/build-appimage-docker.sh`、Editor 版は `bash scripts/build-appimage-docker.sh --editor` を実行してください。[Linux 版のビルド手順](https://github.com/Hironori-Abe/local-transcription-for-therapy/blob/v0.9.10/docs/release-build-linux.md)
+Linux 版は Ubuntu 24.04 の Docker 環境でビルドできます。このリリース向けにビルド済みの AppImage と deb も用意しています。自分でビルドする場合は、リポジトリ直下で Full 版は `bash scripts/build-appimage-docker.sh`、Editor 版は `bash scripts/build-appimage-docker.sh --editor` を実行してください。[Linux 版のビルド手順](https://github.com/Hironori-Abe/local-transcription-for-therapy/blob/v0.9.10/docs/release-build-linux.md)
 
 ## v0.9.9 からの変更
 
@@ -29,10 +31,12 @@ Linux 版は Ubuntu 24.04 の Docker 環境でビルドし、AppImage または 
 - 音声処理プログラムによるプロキシ経由の通信を抑え、モデルは PC 内の通常ファイルに限定しました。モデルのダウンロードは HTTPS に限定し、処理に失敗したときの画面には音声処理プログラムの生の診断出力を表示しません。
 - Angular 22、Tauri 2.11、ZIP ライブラリの更新を取り込みました。Linux の Rust `glib` には上流のセキュリティ修正を適用し、AppImage には修正済みの Brotli デコーダを同梱するようビルド手順を更新しました。
 
-### Linux の表示
+### Linux の表示と配布
 
 - AppImage のビルドは、GTK の起動スクリプトが X11 を強制する場合に、Wayland / X11 と日本語入力の設定を補正します。X11 の強制がない新しい起動スクリプトも使えます。
-- WSL2 などの最小構成で日本語が四角い記号に見える場合は、ホストの Linux 環境に日本語フォントを導入してください。Ubuntu の WSL2 では `fonts-noto-cjk` の導入後に日本語の表示を確認しました。WSL2 上でビルドしたアプリでは、デモ JSON と音声の読込、再生・一時停止、JSON の再書き出しも確認しました。Linux 実機での GPU 処理、各ディストリビューションでの動作、今回の変更を含む AppImage / deb の配布ビルドは未検証です。
+- AppImage の起動用ラッパーの実行権限を修正しました。Editor 版の実行ファイル名とアイコン名を分け、Full 版と Editor 版の deb を同じ環境にインストールできるようにしました。
+- WSL2 Ubuntu で Full 版・Editor 版の AppImage と deb を検証しました。Full 版では CPU での文字起こし・話者分離と JSON の保存・再読込、Editor 版ではデモ JSON と音声の読込、再生・一時停止、編集と保存を確認しました。Linux 実機での GPU 処理と、各ディストリビューションでの動作は未検証です。
+- WSL2 などの最小構成で日本語が四角い記号に見える場合は、ホストの Linux 環境に日本語フォントを導入してください。WSL2 Ubuntu では `fonts-noto-cjk` の導入後に日本語の表示を確認しました。
 
 ## 更新と動作要件
 

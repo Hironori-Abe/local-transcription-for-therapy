@@ -1,6 +1,7 @@
 {
   "productName": "Local Transcription for Therapy (Editor)",
   "identifier": "net.gakkousya.lott-editor",
+  "mainBinaryName": "lott-editor",
   "app": {
     "windows": [
       {

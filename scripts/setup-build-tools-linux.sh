@@ -103,6 +103,7 @@ PY
 
 PRODUCT_NAME="$(read_config_value productName)"
 IDENTIFIER="$(read_config_value identifier)"
+MAIN_BINARY_NAME="$(read_config_value mainBinaryName 2>/dev/null || printf '%s\n' lott)"
 
 appdir_is_current_build() {
   local candidate="$1"
@@ -119,7 +120,7 @@ appdir_is_current_build() {
     return 0
   fi
 
-  if [[ -e "$candidate/usr/bin/lott" && "$candidate/usr/bin/lott" -nt "$BUILD_MARKER" ]] \
+  if [[ "$candidate/usr/bin/$MAIN_BINARY_NAME" -nt "$BUILD_MARKER" ]] \
       || [[ "$candidate" -nt "$BUILD_MARKER" ]]; then
     APPDIR_MATCH_REASON="productName 一致（BUILD_MARKER より新しい AppDir）"
     return 0
@@ -160,7 +161,7 @@ echo ""
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[DRY-RUN] Tauri: build --config $BUILD_CONFIG --bundles deb appimage"
-  echo "[DRY-RUN] AppDir 選別規則: productName 一致を必須とし、別の配布ラインはスキップ。同一ラインは AppDir または lott が BUILD_MARKER より新しければ対象、古くても WARN 付きで再梱包。BUILD_MARKER なしは mtime 比較せず対象"
+  echo "[DRY-RUN] AppDir 選別規則: productName 一致を必須とし、別の配布ラインはスキップ。同一ラインは AppDir または $MAIN_BINARY_NAME が BUILD_MARKER より新しければ対象、古くても WARN 付きで再梱包。BUILD_MARKER なしは mtime 比較せず対象"
   print_appdir_selection
   python3 scripts/collect_release_artifacts.py \
     --platform linux \
@@ -317,8 +318,8 @@ until [[ $build_attempt -ge 3 ]]; do
   # 必須構造が揃っていれば後段のappimagetoolで安全に再梱包できるため、再コンパイルしない。
   complete_appdir=""
   for candidate in "$APPIMAGE_DIR"/*.AppDir; do
-    if [[ -x "$candidate/AppRun" && -x "$candidate/usr/bin/lott" \
-          && "$candidate/usr/bin/lott" -nt "$BUILD_MARKER" \
+    if [[ -x "$candidate/AppRun" && -x "$candidate/usr/bin/$MAIN_BINARY_NAME" \
+          && "$candidate/usr/bin/$MAIN_BINARY_NAME" -nt "$BUILD_MARKER" \
           && "$(basename "$candidate" .AppDir)" == "$PRODUCT_NAME" ]]; then
       complete_appdir="$candidate"
       break
@@ -378,6 +379,10 @@ if compgen -G "$APPIMAGE_DIR/*.AppDir" >/dev/null 2>&1; then
         continue
       fi
       selected_appdir_count=$((selected_appdir_count + 1))
+      if [[ ! -x "$appdir/usr/bin/$MAIN_BINARY_NAME" ]]; then
+        echo "[ERROR] AppDir に配布用実行ファイルがありません: $MAIN_BINARY_NAME" >&2
+        exit 1
+      fi
       product="$(basename "$appdir" .AppDir)"
       echo "[INFO] AppDir を再梱包します: $product（$APPDIR_MATCH_REASON）"
       out=""
@@ -547,6 +552,10 @@ fi' "$gtk_hook"
       echo "[INFO] $(basename "$out"): GStreamer プラグイン $(find "$gst_dir" -name 'libgst*.so' | wc -l) 個を同梱"
 
       ln -sfn "$product.png" "$appdir/.DirIcon"
+      # linuxdeploy が生成した起動ラッパーを配布先の利用者も実行できるようにする。
+      if [[ -f "$appdir/AppRun.wrapped" && ! -L "$appdir/AppRun.wrapped" ]]; then
+        chmod 0755 "$appdir/AppRun.wrapped"
+      fi
       echo "[INFO] $(basename "$out"): libwayland-* を $removed 個除去し再パッケージ"
       repacked_out="${out%.AppImage}.repacked.tmp"
       if ! ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --appimage-extract-and-run \

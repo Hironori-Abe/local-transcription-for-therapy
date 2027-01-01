@@ -1,10 +1,25 @@
-//! Speculative preparation only: Whisper receives no audio until explicit start.
-//! The unmodified CLI initializes its model/GPU before blocking on `-f -` stdin.
+//! Prepare the private WAV and Cohere session before the user starts recognition.
 use super::*;
+use std::io::Write;
 use std::sync::{mpsc, Condvar, Weak};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 static PENDING: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+
+struct TranscriptionPid;
+
+impl TranscriptionPid {
+    fn register(child: &Mutex<Child>) -> Self {
+        set_running_pid(RunningTaskKind::Transcription, child.lock().unwrap().id());
+        Self
+    }
+}
+
+impl Drop for TranscriptionPid {
+    fn drop(&mut self) {
+        clear_running_pid(RunningTaskKind::Transcription);
+    }
+}
 
 /// Headless integration entry for synthetic audio, compiled only in the test binary.
 #[cfg(test)]
@@ -13,11 +28,25 @@ pub(super) fn test_prepared_cpu_audio(
     wav: &Path,
     temp: PathBuf,
 ) -> Result<Value, String> {
-    let key = Key::new(paths, wav.to_str().ok_or("test WAV path")?, "cpu", "turbo", "ja", None, None, true)?;
+    let key = Key::new(
+        paths,
+        wav.to_str().ok_or("test WAV path")?,
+        "cpu",
+        ggml_speech::COHERE_COMPONENT,
+        "ja",
+        None,
+        None,
+        true,
+    )?;
     let mut prepared = Prepared::build_in(paths, key, temp, None, |_, _| Ok(wav.to_path_buf()))?;
     let output = prepared.run(|_| {})?;
     if !output.status.success() {
-        return Err(privacy_guard::output_error("事前準備経由の文字起こしに失敗しました", output.status.code(), output.stdout.len(), output.stderr.len()));
+        return Err(privacy_guard::output_error(
+            "事前準備経由の文字起こしに失敗しました",
+            output.status.code(),
+            output.stdout.len(),
+            output.stderr.len(),
+        ));
     }
     let json = fs::read(&prepared.out_json).map_err(|e| e.to_string())?;
     serde_json::from_slice(&json).map_err(|e| e.to_string())
@@ -52,7 +81,7 @@ impl FileStamp {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Key {
-    files: Vec<FileStamp>, // audio, model, VAD, CLI
+    files: Vec<FileStamp>, // audio, model, CLI
     device: String,
     model: String,
     language: String,
@@ -72,21 +101,16 @@ impl Key {
         audio_preprocess: Option<&str>,
         keep_fillers: bool,
     ) -> Result<Self, String> {
-        let model_path = paths
-            .whisper_model(model)
-            .ok_or("未対応のWhisperモデルです。")?;
+        if !matches!(model, ggml_speech::COHERE_COMPONENT | "turbo") {
+            return Err("未対応の文字起こしモデルです。".into());
+        }
         Ok(Self {
-            files: [
-                Path::new(audio),
-                &model_path,
-                &paths.vad_model,
-                &paths.whisper_cli,
-            ]
-            .into_iter()
-            .map(FileStamp::read)
-            .collect::<Result<_, _>>()?,
+            files: [Path::new(audio), &paths.cohere_model, &paths.cohere_cli]
+                .into_iter()
+                .map(FileStamp::read)
+                .collect::<Result<_, _>>()?,
             device: device.into(),
-            model: model.into(),
+            model: ggml_speech::COHERE_COMPONENT.into(),
             language: normalize_transcription_language(Some(language))?,
             gpu_uuid: gpu_uuid.filter(|v| !v.is_empty()).map(str::to_owned),
             audio_preprocess: normalized_audio_preprocess(audio_preprocess).into(),
@@ -187,6 +211,36 @@ impl EngineProcess {
             stderr,
         })
     }
+
+    fn wait_for_cohere(&mut self, job: Option<&Job>) -> Result<bool, String> {
+        let _pid = job.is_none().then(|| TranscriptionPid::register(&self.child));
+        if job.is_none() && TRANSCRIPTION_CANCEL_REQUESTED.load(Ordering::SeqCst) {
+            return Err("文字起こしを中止しました。".into());
+        }
+        let deadline = Instant::now() + IDLE_TIMEOUT;
+        loop {
+            match self
+                .stderr
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(line) if line == "LOTT_COHERE_READY" => return Ok(true),
+                Ok(_) if Instant::now() < deadline => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let status = self
+                        .child
+                        .lock()
+                        .unwrap()
+                        .wait()
+                        .map_err(|_| "Cohere の終了状態を確認できません。")?;
+                    if status.code() == Some(20) {
+                        return Ok(false);
+                    }
+                    return Err(format!("Cohere の読み込みに失敗しました（終了コード {:?}）。モデルの検証や再取得をお試しください。", status.code()));
+                }
+                _ => return Err("Cohere の準備が時間内に完了しませんでした。".into()),
+            }
+        }
+    }
 }
 
 impl Drop for EngineProcess {
@@ -208,6 +262,9 @@ pub(super) struct Prepared {
     key: Key,
     process: EngineProcess, // dropped before the private files
     wav: PathBuf,
+    model: PathBuf,
+    engine: PathBuf,
+    temp_dir: PathBuf,
     pub(super) out_json: PathBuf,
     pub(super) gpu: Option<gpu_select::VulkanDevice>,
     _files: TempFileGuard,
@@ -242,76 +299,97 @@ impl Prepared {
         job: Option<&Job>,
         decode: impl FnOnce(&Key, &mut TempFileGuard) -> Result<PathBuf, String>,
     ) -> Result<Self, String> {
-        let model_path = paths.whisper_model(&key.model).ok_or("未対応のWhisperモデルです。")?;
-        privacy_guard::validate_local_model(&model_path)?;
-        privacy_guard::validate_local_model(&paths.vad_model)?;
+        validate_cohere_model_once(&paths.cohere_model)?;
         let out_name = private_temp_name("ggml-asr");
         let out_json = temp_dir.join(format!("{out_name}.json"));
         let mut files = TempFileGuard::new();
         files.push(out_json.clone());
-        let args = ggml_speech::whisper_cli_args(
-            &paths
-                .whisper_model(&key.model)
-                .ok_or("未対応のWhisperモデルです。")?,
-            &paths.vad_model,
-            Path::new("-"),
-            Path::new(&out_name),
-            &key.language,
-            key.device != "cpu",
-            key.keep_fillers,
-            thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4)
-                .min(8),
-        );
-        let mut cmd = Command::new(&paths.whisper_cli);
-        cmd.current_dir(&temp_dir);
-        if cfg!(windows) {
-            let name = format!("{}.args", private_temp_name("ggml-asr-args"));
-            let path = temp_dir.join(&name);
-            write_private_temp_file(&path, ggml_speech::whisper_response_file(&args)?.as_bytes())?;
-            files.push(path);
-            cmd.arg(format!("@{name}"));
-        } else {
-            cmd.args(args);
-        }
-        let gpu = if key.device != "cpu" {
-            apply_ggml_vulkan_device(&mut cmd, paths.whisper_backend(), key.gpu_uuid.as_deref())
-        } else {
-            None
-        };
-        // No WAV bytes are sent here. The CLI stops at read_audio_data(stdin),
-        // before WAV decoding, VAD, mel features, encoder and decoder.
-        let process = EngineProcess::spawn(cmd, job, true)?;
+        let wav = decode(&key, &mut files)?;
         if job.is_some_and(|j| j.cancelled.load(Ordering::SeqCst)) {
             return Err("事前準備を中止しました。".into());
         }
-        let wav = decode(&key, &mut files)?;
-        if !key.is_current() {
-            return Err("準備中に音声またはモデルが変更されました。".into());
-        }
-        Ok(Self {
+        let gpu = (key.device != "cpu" && paths.cohere_backend() != Some("cpu"))
+            .then(|| gpu_select::resolve_preferred(key.gpu_uuid.as_deref()))
+            .flatten();
+        let mut prepared = Self {
+            process: Self::launch(
+                &paths.cohere_cli,
+                &paths.cohere_model,
+                &temp_dir,
+                &wav,
+                &out_json,
+                &key.language,
+                gpu.as_ref(),
+                job,
+            )?,
             key,
-            process,
             wav,
+            model: paths.cohere_model.clone(),
+            engine: paths.cohere_cli.clone(),
+            temp_dir,
             out_json,
             gpu,
             _files: files,
-        })
+        };
+        if !prepared.process.wait_for_cohere(job)? {
+            prepared.retry_cpu(job)?;
+        }
+        if !prepared.key.is_current() {
+            return Err("準備中に音声またはモデルが変更されました。".into());
+        }
+        Ok(prepared)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        engine: &Path,
+        model: &Path,
+        temp_dir: &Path,
+        wav: &Path,
+        output: &Path,
+        language: &str,
+        gpu: Option<&gpu_select::VulkanDevice>,
+        job: Option<&Job>,
+    ) -> Result<EngineProcess, String> {
+        let mut cmd = Command::new(engine);
+        cmd.current_dir(temp_dir)
+            .arg(model)
+            .arg(wav.file_name().ok_or("準備した音声の名前が不正です。")?)
+            .arg(output.file_name().ok_or("出力ファイルの名前が不正です。")?)
+            .arg(language)
+            .arg(if gpu.is_some() { "vulkan" } else { "cpu" })
+            .arg(gpu.map(|device| device.uuid.as_str()).unwrap_or(""))
+            .arg(gpu.map(|device| device.name.as_str()).unwrap_or(""))
+            .arg(
+                thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .min(8)
+                    .to_string(),
+            );
+        EngineProcess::spawn(cmd, job, true)
+    }
+
+    pub(super) fn retry_cpu(&mut self, job: Option<&Job>) -> Result<(), String> {
+        self.gpu = None;
+        self.process = Self::launch(
+            &self.engine,
+            &self.model,
+            &self.temp_dir,
+            &self.wav,
+            &self.out_json,
+            &self.key.language,
+            None,
+            job,
+        )?;
+        if !self.process.wait_for_cohere(job)? {
+            return Err("CPU で Cohere を準備できませんでした。".into());
+        }
+        Ok(())
     }
 
     pub(super) fn run(&mut self, on_line: impl FnMut(&str)) -> Result<SidecarExecResult, String> {
-        struct PidGuard;
-        impl Drop for PidGuard {
-            fn drop(&mut self) {
-                clear_running_pid(RunningTaskKind::Transcription);
-            }
-        }
-        set_running_pid(
-            RunningTaskKind::Transcription,
-            self.process.child.lock().unwrap().id(),
-        );
-        let _pid = PidGuard;
+        let _pid = TranscriptionPid::register(&self.process.child);
         if TRANSCRIPTION_CANCEL_REQUESTED.load(Ordering::SeqCst) {
             return Ok(ggml_failure_result(
                 "文字起こしを中止しました。".into(),
@@ -329,12 +407,10 @@ impl Prepared {
             .unwrap()
             .stdin
             .take()
-            .ok_or("Whisperの入力を開けません。")?;
-        let input = fs::File::open(&self.wav).map_err(|_| "準備済み音声を開けません。")?;
-        // Only called by run_transcription after the explicit user action.
-        let copied = std::io::copy(&mut BufReader::new(input), &mut stdin);
-        drop(stdin); // EOF releases the upstream stdin reader.
-        if copied.is_err() {
+            .ok_or("Cohere の開始命令を送信できませんでした。")?;
+        let started = stdin.write_all(b"start\n");
+        drop(stdin);
+        if started.is_err() {
             let _ = self.process.child.lock().unwrap().kill();
         }
         self.process.finish(on_line)
@@ -453,7 +529,10 @@ pub(super) fn prepare(app: AppHandle, request: RunTranscriptionRequest) -> Resul
         &paths,
         &request.audio_path,
         device,
-        request.model.as_deref().unwrap_or("turbo"),
+        request
+            .model
+            .as_deref()
+            .unwrap_or(ggml_speech::COHERE_COMPONENT),
         request.language.as_deref().unwrap_or("ja"),
         request.ggml_gpu_uuid.as_deref(),
         request.audio_preprocess.as_deref(),
@@ -665,6 +744,9 @@ mod tests {
             key,
             process,
             wav: wav.clone(),
+            temp_dir: fixture.dir.clone(),
+            model: PathBuf::new(),
+            engine: PathBuf::new(),
             out_json: fixture.dir.join("result.json"),
             gpu: None,
             _files: files,
@@ -709,6 +791,9 @@ mod tests {
             key: key.clone(),
             process,
             wav: wav.clone(),
+            temp_dir: fixture.dir.clone(),
+            model: PathBuf::new(),
+            engine: PathBuf::new(),
             out_json: fixture.dir.join("result.json"),
             gpu: None,
             _files: files,
@@ -720,111 +805,8 @@ mod tests {
         assert_eq!(reused.process.child.lock().unwrap().id(), pid);
         assert!(!fixture.dir.join("received").exists());
         assert!(reused.run(|_| {}).unwrap().status.success());
-        assert_eq!(
-            fs::read(fixture.dir.join("received")).unwrap(),
-            b"synthetic decoded bytes"
-        );
+        assert_eq!(fs::read(fixture.dir.join("received")).unwrap(), b"start\n");
         drop(reused);
         assert!(!wav.exists());
-    }
-
-    /// Actual unchanged whisper-cli: no result or VAD before start, exact JSON
-    /// transcription equality with ordinary file input. Opt-in and offline.
-    #[cfg(unix)]
-    #[test]
-    #[ignore = "requires local models, demo audio, and application private-temp"]
-    fn real_whisper_preparation_matches_file_input() {
-        #[cfg(target_os = "linux")]
-        linux_crash_protection::configure().unwrap();
-        let dir = PathBuf::from(env::var_os("LOTT_PREP_TEST_PRIVATE_TEMP").expect("private-temp"));
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o077, 0);
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let models = PathBuf::from(env::var_os("LOTT_PREP_TEST_MODELS").expect("model directory"));
-        let audio = env::var("LOTT_PREP_TEST_AUDIO").expect("demo MP3 path");
-        let paths = GgmlSpeechPaths {
-            whisper_cli: root.join("python_sidecar/speech-engines/whisper/bin/whisper-cli"),
-            vad_model: models.join(ggml_speech::VAD_MODEL_FILE),
-            whisper_models_dir: models,
-            nemo_speech: PathBuf::new(),
-            diar_model: PathBuf::new(),
-        };
-        let key = Key::new(&paths, &audio, "cuda", "turbo", "ja", None, None, true).unwrap();
-        let job = Job::new(key.clone());
-        let started = Instant::now();
-        let mut prepared =
-            Prepared::build_in(&paths, key, dir.clone(), Some(&job), |key, files| {
-                let wav = dir.join(format!("{}.wav", private_temp_name("prep-test")));
-                write_private_temp_file(&wav, b"")?;
-                files.push(wav.clone());
-                let mut links = TempFileGuard::new();
-                let input =
-                    prepare_ffmpeg_input_in(&dir, key.files[0].path.to_str().unwrap(), &mut links);
-                let mut cmd = Command::new(root.join("src-tauri/resources/ffmpeg/ffmpeg"));
-                cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
-                    .args(ffmpeg_input_args(&input))
-                    .args(["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav"])
-                    .arg(&wav);
-                assert!(output_for_job(cmd, &job)?.status.success());
-                Ok(wav)
-            })
-            .unwrap();
-        let preparation_seconds = started.elapsed().as_secs_f64();
-        thread::sleep(Duration::from_secs(1));
-        assert!(
-            !prepared.out_json.exists(),
-            "no transcript before the user's start"
-        );
-        assert!(prepared
-            .process
-            .child
-            .lock()
-            .unwrap()
-            .try_wait()
-            .unwrap()
-            .is_none());
-        let mut waiting_stderr = Vec::new();
-        while let Ok(line) = prepared.process.stderr.try_recv() {
-            assert!(ggml_speech::parse_whisper_progress(&line).is_none());
-            waiting_stderr.push(line);
-        }
-        let started = Instant::now();
-        assert!(prepared.run(|_| {}).unwrap().status.success());
-        let run_seconds = started.elapsed().as_secs_f64();
-        let piped: Value = serde_json::from_slice(&fs::read(&prepared.out_json).unwrap()).unwrap();
-        let out_name = private_temp_name("prep-test-file-input");
-        let stock_json = dir.join(format!("{out_name}.json"));
-        prepared._files.push(stock_json.clone());
-        let args = ggml_speech::whisper_cli_args(
-            &paths.whisper_model("turbo").unwrap(),
-            &paths.vad_model,
-            &prepared.wav,
-            Path::new(&out_name),
-            "ja",
-            true,
-            true,
-            thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4)
-                .min(8),
-        );
-        let mut cmd = Command::new(&paths.whisper_cli);
-        cmd.current_dir(&dir).args(args);
-        let stock = EngineProcess::spawn(cmd, None, false)
-            .unwrap()
-            .finish(|_| {})
-            .unwrap();
-        assert!(stock.status.success());
-        let file_input: Value = serde_json::from_slice(&fs::read(&stock_json).unwrap()).unwrap();
-        assert!(
-            piped["transcription"] == file_input["transcription"],
-            "transcription output differs"
-        );
-        eprintln!("preparation={preparation_seconds:.3}s, start-to-complete={run_seconds:.3}s, identical {} segments; no audio/progress before start ({} initialization lines)",
-            piped["transcription"].as_array().unwrap().len(), waiting_stderr.len());
-        let wav = prepared.wav.clone();
-        let output = prepared.out_json.clone();
-        drop(prepared);
-        assert!(!wav.exists() && !output.exists() && !stock_json.exists());
     }
 }

@@ -94,17 +94,14 @@ import {
   buildSrtExportRowsValue,
   buildXlsxExportRowsValue,
   buildUniqueSpeakersValue,
-  calculateRuntimeEstimateValue,
   confirmDialogButtonClassValue,
   displaySpeakerValue,
   editorVoiceInputUnavailableTooltipValue,
   formatAudioDurationValue,
   formatElapsedMinuteSecondValue,
-  formatEstimatedMinutesValue,
   formatMinuteSecondValue,
   getAudioDurationMessageValue,
   getEditableTextFromMapValue,
-  getEstimatedTimeMessageValue,
   getImportCompletedMessageValue,
   getProgressStageOrderValue,
   getLocationAreaPrefectureCodesValue,
@@ -131,7 +128,6 @@ import {
   vulkanGpuLabelValue,
   normalizeTranscriptionLanguageValue,
   parseRuntimeEstimateSamplesValue,
-  pickRuntimeEstimateSamplesValue,
   resolveRuntimeLogAudioSecondsValue,
   GGML_ESTIMATE_PROFILE,
   resolveGeneralAppSettingsValue,
@@ -179,7 +175,11 @@ import {
   type ProofreadHighlightLevel,
   type SensitiveEntityHighlightInput
 } from './proofread-metadata.utils';
-import { TRANSCRIPTION_LANGUAGE_OPTIONS } from './transcription-language-options';
+import {
+  isSupportedTranscriptionLanguage,
+  TRANSCRIPTION_LANGUAGE_OPTIONS,
+  VOICE_INPUT_LANGUAGE_OPTIONS
+} from './transcription-language-options';
 import { MatTabsModule } from '@angular/material/tabs';
 import { MatToolbarModule } from '@angular/material/toolbar';
 import { MatTooltipModule } from '@angular/material/tooltip';
@@ -207,6 +207,10 @@ interface TranscriptionSegment {
 
 interface TranscriptionSettings {
   model: string;
+  engine?: string;
+  modelRevision?: string;
+  quantization?: string;
+  audioPreprocess?: string;
   device: string;
   computeType: string;
   language: string;
@@ -222,6 +226,7 @@ interface TranscriptionResult {
   text: string;
   segments: TranscriptionSegment[];
   settings: TranscriptionSettings;
+  documentSettings?: ExportTranscriptionPayload['settings'];
   diarizationRequested: boolean;
   diarization?: {
     requested: boolean;
@@ -397,8 +402,10 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   readonly diarization = signal<boolean>(true);
   readonly speakerCount = signal<number>(2);
   readonly diarizationDevice = signal<TranscriptionDeviceOption>('cuda');
-  readonly whisperModel = signal<string>('turbo');
+  readonly transcriptionModel = 'cohere_2b_q8';
   readonly transcriptionLanguage = signal<string>('ja');
+  readonly transcriptionLanguageUnsupported = computed(() => !isSupportedTranscriptionLanguage(this.transcriptionLanguage()));
+  readonly voiceInputLanguage = signal('ja');
   readonly transcriptionDevice = signal<TranscriptionDeviceOption>('cuda');
   // 編集UIの「+、」「+。」ボタンが挿入する句読点。日本語のときは全角（、。）、
   // それ以外の言語では半角（, .）。判定は結果が実際に文字起こしされた言語を優先し、
@@ -450,6 +457,8 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   readonly legacyCudaDataConfirming = signal<boolean>(false);
   /** セットアップ画面で開いているライセンス本文（Nemotron。空なら閉じている）。 */
   readonly setupLicenseText = signal<string>('');
+  readonly setupLicenseModel = signal<'cohere' | 'nemotron' | null>(null);
+  private setupLicenseRequestId = 0;
   readonly legacyCudaDataDeleting = signal<boolean>(false);
   readonly legacyCudaDataMessage = signal<string>('');
   readonly legacyCudaDataTotalLabel = computed(() => legacyDataTotalLabel(this.legacyCudaData()));
@@ -514,13 +523,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   readonly lastRunElapsedSeconds = signal<number>(0);
   readonly estimatedAudioSeconds = signal<number | null>(null);
   readonly selectedAudioFileSizeBytes = signal<number | null>(null);
-  readonly estimatedMinMinutes = signal<number | null>(null);
-  readonly estimatedAvgMinutes = signal<number | null>(null);
-  // 平滑化進捗の駆動に使う、丸め前の概算所要時間（秒）。推定が成立しないときは null。
-  readonly estimatedAvgSeconds = signal<number | null>(null);
   readonly estimatingTime = signal<boolean>(false);
-  readonly estimateSampleCount = signal<number>(0);
-  readonly estimateReady = signal<boolean>(false);
   readonly result = signal<TranscriptionResult | null>(null);
   readonly editingTimeSegmentId = signal<number | null>(null);
   readonly editingTimeValues = signal<{ startMm: string; startSs: string; endMm: string; endSs: string }>({
@@ -569,6 +572,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   readonly allSetupStatus = signal<AllSetupStatus | null>(null);
   readonly allSetupChecked = signal<boolean>(false);
   readonly setupRunning = signal<boolean>(false);
+  readonly modelSetupCanceling = signal<boolean>(false);
   readonly setupProgressMap = signal<Record<string, SetupProgressEvent>>({});
   readonly editorVoiceInputPackStatus = signal<EditorVoiceInputPackStatus | null>(null);
   readonly editorVoiceInputPackChecked = signal<boolean>(false);
@@ -580,10 +584,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     () => this.editorVoiceInputPackStatus()?.installed === true
   );
   readonly editorVoiceInputUnavailableTooltip = computed(() =>
-    editorVoiceInputUnavailableTooltipValue(
-      this.editorVoiceInputPackChecked(),
-      this.vulkanBuild() || this.editorOnlyBuild
-    )
+    editorVoiceInputUnavailableTooltipValue(this.editorVoiceInputPackChecked())
   );
   readonly editorVoiceInputDevControlsVisible = computed(
     () => this.isDevModeBuild && this.isTauriRuntime()
@@ -597,7 +598,8 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       tauriRuntime: this.isTauriRuntime(),
       setupChecked: this.allSetupChecked(),
       status: this.allSetupStatus(),
-      transcriptionTabVisible: this.transcriptionTabVisible()
+      transcriptionTabVisible: this.transcriptionTabVisible(),
+      diarizationRequested: this.diarization()
     });
   });
   readonly transcriptionTabDisabled = computed(() => {
@@ -626,14 +628,14 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       : invoke('discard_transcription_preparation')
   );
 
-  private scheduleWhisperPreparation(): void {
+  private scheduleTranscriptionPreparation(): void {
     if (!this.isTauriRuntime() || this.editorOnlyBuild || this.transcriptionPipelineRunning()) return;
     const audioPath = this.selectedAudioPath();
     this.transcriptionPreparation.schedule(
-      audioPath && !this.transcriptionRunLockedByImport() && !this.isTranscriptionTabDisabled()
+      audioPath && !this.transcriptionLanguageUnsupported() && !this.transcriptionRunLockedByImport() && !this.isTranscriptionTabDisabled()
         ? {
             audioPath, diarization: false, device: this.effectiveSpeechDevice(),
-            model: this.whisperModel(), language: this.transcriptionLanguage(),
+            model: this.transcriptionModel, language: this.transcriptionLanguage(),
             ggmlGpuUuid: this.ggmlGpuUuid() || null, audioPreprocess: this.audioPreprocess()
           }
         : null
@@ -654,7 +656,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     const status = this.ggmlSpeechStatus();
     const lines: string[] = [];
     if (status && !status.transcriptionReady) {
-      lines.push(`文字起こし（whisper.cpp）の準備が済んでいません: ${status.missingForTranscription.join(' / ')}`);
+      lines.push(`文字起こし（Cohere）の準備が済んでいません: ${status.missingForTranscription.join(' / ')}`);
     }
     if (status && !status.diarizationReady) {
       lines.push(`話者分離（Nemotron）の準備が済んでいません: ${status.missingForDiarization.join(' / ')}`);
@@ -681,6 +683,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   readonly findReplaceWith = signal<string>('');
   readonly findReplaceStatus = signal<string>('');
   readonly transcriptionLanguageOptions = TRANSCRIPTION_LANGUAGE_OPTIONS;
+  readonly voiceInputLanguageOptions = VOICE_INPUT_LANGUAGE_OPTIONS;
   readonly locationAreaOptions: ReadonlyArray<{ value: LocationAreaCode; label: string }> = [
     { value: 'hokkaidoTohoku', label: '北海道・東北' },
     { value: 'kanto', label: '関東' },
@@ -743,7 +746,6 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   private readonly runningTicker = new RepeatingTimer();
   // 表示用の進捗を滑らかに進めるためのティッカー（500ms）と、現在実行中の概算所要時間（秒）。
   private readonly smoothProgressTicker = new RepeatingTimer();
-  private activeRunEstimatedSeconds: number | null = null;
   private readonly proofreadTicker = new RepeatingTimer();
   private readonly diarizationTicker = new RepeatingTimer();
   private progressSnackBarRef: MatSnackBarRef<ProgressSnackbarComponent> | null = null;
@@ -787,8 +789,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   private devDemoDataDir: string | null | undefined = undefined;
   readonly devDeletingModels = signal(false);
   readonly devDeleteModelsResult = signal<{ deleted: string[]; notFound: string[]; errors: string[] } | null>(null);
-  readonly devDeleteTarget = signal<'all' | 'whisper_turbo' | 'diarization'>('all');
-  private readonly estimateMinRequired = 5;
+  readonly devDeleteTarget = signal<'all' | 'cohere_2b_q8' | 'diarization'>('all');
   private readonly estimateStorageKey = RUNTIME_ESTIMATE_STORAGE_KEY;
   private readonly appSettingsStorageKey = APP_SETTINGS_STORAGE_KEY;
   private readonly browserStorage = new BestEffortBrowserStorage();
@@ -1026,10 +1027,6 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     return this.getProofreadHighlightLevel(segment.id) !== 'none' || hasUnassignedSpeaker;
   }
 
-  formatEstimatedMinutes(minutes: number | null): string {
-    return formatEstimatedMinutesValue(minutes);
-  }
-
   formatAudioDuration(seconds: number | null): string {
     return formatAudioDurationValue(seconds);
   }
@@ -1038,33 +1035,13 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     return getAudioDurationMessageValue(this.estimatingTime(), this.estimatedAudioSeconds());
   }
 
-  getEstimatedTimeMessage(): string {
-    return getEstimatedTimeMessageValue({
-      estimating: this.estimatingTime(),
-      audioSeconds: this.estimatedAudioSeconds(),
-      estimateReady: this.estimateReady(),
-      sampleCount: this.estimateSampleCount(),
-      minimumSamples: this.estimateMinRequired,
-      minMinutes: this.estimatedMinMinutes(),
-      avgMinutes: this.estimatedAvgMinutes()
-    });
-  }
-
-  getEstimatedTimeLabel(): string {
-    return `推定所要時間（${this.effectiveSpeechDevice() === 'cpu' ? 'CPU' : 'GPU'}）`;
-  }
-
   private async updateEstimatedTimeFromPath(path: string): Promise<void> {
     this.estimatingTime.set(true);
     try {
       const duration = await this.loadAudioDurationForPath(path);
       this.estimatedAudioSeconds.set(duration);
-      this.recalculateEstimatedTime(duration);
     } catch {
       this.estimatedAudioSeconds.set(null);
-      this.estimatedMinMinutes.set(null);
-      this.estimatedAvgMinutes.set(null);
-      this.estimatedAvgSeconds.set(null);
     } finally {
       this.estimatingTime.set(false);
     }
@@ -1096,26 +1073,12 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     try {
       const duration = await loadAudioMetadataDuration(objectUrl);
       this.estimatedAudioSeconds.set(duration);
-      this.recalculateEstimatedTime(duration);
     } catch {
       this.estimatedAudioSeconds.set(null);
-      this.estimatedMinMinutes.set(null);
-      this.estimatedAvgMinutes.set(null);
-      this.estimatedAvgSeconds.set(null);
     } finally {
       URL.revokeObjectURL(objectUrl);
       this.estimatingTime.set(false);
     }
-  }
-
-  private recalculateEstimatedTime(durationSeconds: number): void {
-    const samples = this.pickEstimateSamplesForCurrentProfile();
-    this.estimateSampleCount.set(samples.length);
-    const estimate = calculateRuntimeEstimateValue(durationSeconds, samples, this.estimateMinRequired);
-    this.estimateReady.set(estimate.ready);
-    this.estimatedMinMinutes.set(estimate.minMinutes);
-    this.estimatedAvgMinutes.set(estimate.avgMinutes);
-    this.estimatedAvgSeconds.set(estimate.avgSeconds);
   }
 
   private loadEstimateSamples(): void {
@@ -1145,7 +1108,6 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
 
   private applyAppSettings(): void {
     const general = resolveGeneralAppSettingsValue(this.appSettings, {
-      transcriptionLanguageOptions: this.transcriptionLanguageOptions,
       playbackRateOptions: this.playbackRateOptions
     });
     if (general.transcriptionDevice !== undefined) {
@@ -1153,6 +1115,13 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     }
     if (general.transcriptionLanguage !== undefined) {
       this.transcriptionLanguage.set(general.transcriptionLanguage);
+    }
+    const savedMicLanguage = this.appSettings.voiceInput?.language ?? general.transcriptionLanguage;
+    if (typeof savedMicLanguage === 'string') {
+      const code = normalizeTranscriptionLanguageValue(savedMicLanguage);
+      if (this.voiceInputLanguageOptions.some(option => option.value === code)) {
+        this.voiceInputLanguage.set(code);
+      }
     }
     if (general.playbackRate !== undefined) {
       this.playbackRate.set(general.playbackRate);
@@ -1237,9 +1206,10 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   private persistTranscriptionSettings(): void {
     this.appSettings = {
       ...this.appSettings,
+      voiceInput: { language: this.voiceInputLanguage() },
       transcription: {
         device: this.normalizeTranscriptionDevice(this.transcriptionDevice()),
-        language: this.normalizeTranscriptionLanguage(this.transcriptionLanguage()),
+        language: this.transcriptionLanguage(),
         ggmlGpuUuid: this.ggmlGpuUuid(),
         audioPreprocess: this.audioPreprocess()
       }
@@ -1250,18 +1220,23 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   onAudioPreprocessPresetChange(value: unknown): void {
     this.audioPreprocess.set(normalizeAudioPreprocessPresetValue(value));
     this.persistTranscriptionSettings();
-    this.scheduleWhisperPreparation();
-  }
-
-  /** 文字起こし言語コードを正規化する。選択肢に無い値は既定の ja に戻す。 */
-  private normalizeTranscriptionLanguage(valueRaw: string): string {
-    return normalizeTranscriptionLanguageValue(valueRaw, this.transcriptionLanguageOptions);
+    this.scheduleTranscriptionPreparation();
   }
 
   onTranscriptionLanguageChange(value: string): void {
-    this.transcriptionLanguage.set(this.normalizeTranscriptionLanguage(value));
+    const code = normalizeTranscriptionLanguageValue(value);
+    if (!isSupportedTranscriptionLanguage(code)) return;
+    this.transcriptionLanguage.set(code);
     this.persistTranscriptionSettings();
-    this.scheduleWhisperPreparation();
+    this.scheduleTranscriptionPreparation();
+  }
+
+  onVoiceInputLanguageChange(value: string): void {
+    const code = normalizeTranscriptionLanguageValue(value);
+    if (!this.voiceInputLanguageOptions.some(option => option.value === code)) return;
+    this.voiceInputLanguage.set(code);
+    this.appSettings = { ...this.appSettings, voiceInput: { language: code } };
+    this.persistAppSettings();
   }
 
   private normalizeTranscriptionDevice(valueRaw: string): TranscriptionDeviceOption {
@@ -1325,12 +1300,6 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       this.estimatedAudioSeconds(),
       this.result()?.segments ?? []
     );
-  }
-
-  private pickEstimateSamplesForCurrentProfile(): RuntimeEstimateSample[] {
-    const diarization = this.diarization();
-    const device = this.effectiveSpeechDevice();
-    return pickRuntimeEstimateSamplesValue(this.estimateSamples, diarization, device, GGML_ESTIMATE_PROFILE);
   }
 
   private detectTauriRuntime(): boolean {
@@ -1550,9 +1519,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     }
     if (this.editorVoiceInputPackStatus()?.installed !== true) {
       this.snackBar.open(
-        this.editorOnlyBuild
-          ? '音声入力には音声認識モデル（whisper.cpp）が必要です。設定画面の「音声入力パック」からダウンロードしてください'
-          : '音声入力には文字起こし用のモデル（whisper.cpp）が必要です。設定画面のセットアップを完了してください',
+        editorVoiceInputUnavailableTooltipValue(true),
         undefined,
         { duration: 5000 }
       );
@@ -1994,7 +1961,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
         this.selectedAudioPath.set(selected);
         await this.updateSelectedAudioFileSizeFromPath(selected);
         this.transcriptionRunLockedByImport.set(false);
-        this.scheduleWhisperPreparation();
+        this.scheduleTranscriptionPreparation();
         await this.updateEstimatedTimeFromPath(selected);
       } finally {
         this.audioFileLoading.set(false);
@@ -2020,9 +1987,9 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   /** ggml エンジンの実行ファイル・モデルが揃っているかを確認する（起動はしない）。 */
   async refreshGgmlSpeechStatus(): Promise<void> {
     try {
-      const status = await invoke<GgmlSpeechStatus>('check_ggml_speech_status', { model: this.whisperModel() });
+      const status = await invoke<GgmlSpeechStatus>('check_ggml_speech_status', { model: this.transcriptionModel });
       this.ggmlSpeechStatus.set(status);
-      if ((status.whisperBackend === 'vulkan' || status.nemoBackend === 'vulkan') && !this.vulkanGpus()) {
+      if (this.vulkanBuild() && (status.cohereBackend === 'vulkan' || status.nemoBackend === 'vulkan') && !this.vulkanGpus()) {
         await this.refreshVulkanGpus(false);
       }
     } catch {
@@ -2049,19 +2016,24 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     this.ggmlGpuUuid.set(uuid);
     this.persistTranscriptionSettings();
     this.syncPreferredVulkanGpu();
-    this.scheduleWhisperPreparation();
+    this.scheduleTranscriptionPreparation();
   }
 
-  async toggleNemotronLicense(): Promise<void> {
-    if (this.setupLicenseText()) {
-      this.setupLicenseText.set('');
-      return;
-    }
+  async toggleSetupLicense(name: 'cohere' | 'nemotron'): Promise<void> {
+    const requestId = ++this.setupLicenseRequestId;
+    const model = this.setupLicenseModel() === name ? null : name;
+    this.setupLicenseModel.set(model);
+    this.setupLicenseText.set('');
+    if (!model) return;
     try {
-      const text = await invoke<string>('read_bundled_license', { name: 'nemotron' });
-      this.ngZone.run(() => this.setupLicenseText.set(text));
+      const text = await invoke<string>('read_bundled_license', { name: model });
+      if (requestId === this.setupLicenseRequestId) {
+        this.ngZone.run(() => this.setupLicenseText.set(text));
+      }
     } catch (e) {
-      this.ngZone.run(() => this.setupLicenseText.set(this.normalizeErrorMessage(e)));
+      if (requestId === this.setupLicenseRequestId) {
+        this.ngZone.run(() => this.setupLicenseText.set(this.normalizeErrorMessage(e)));
+      }
     }
   }
 
@@ -2132,7 +2104,11 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       this.error.set('音声ファイルを選択してください。');
       return;
     }
-
+    if (this.transcriptionLanguageUnsupported()) {
+      this.error.set('設定で文字起こしの対象言語を選び直してください。');
+      return;
+    }
+    const language = this.transcriptionLanguage();
 
     this.error.set('');
     this.errorWasCancelledByUser.set(false);
@@ -2194,17 +2170,18 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       if (this.errorWasCancelledByUser() || this.transcriptionPipelineCanceling()) {
         throw new Error('文字起こしを中止しました。');
       }
+      const requestedDevice = this.effectiveSpeechDevice();
       const response = await invoke<{ success: boolean; result?: TranscriptionResult; errorMessage?: string }>(
         'run_transcription',
         {
           request: {
             runId,
             audioPath: this.selectedAudioPath(),
-            diarization: true,
+            diarization: this.diarization(),
             speakerCount: this.speakerCount(),
-            device: this.effectiveSpeechDevice(),
-            model: this.whisperModel(),
-            language: this.transcriptionLanguage(),
+            device: requestedDevice,
+            model: this.transcriptionModel,
+            language,
             parallelDiarization: this.parallelMode() === 'fast',
             ggmlGpuUuid: this.ggmlGpuUuid() || null,
             audioPreprocess: this.audioPreprocess(),
@@ -2220,9 +2197,12 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       }
 
       const gpuFallbackNotice = diarizationGpuFallbackNoticeValue(response.result);
-      if (gpuFallbackNotice) {
+      const transcriptionFallbackNotice = requestedDevice === 'cuda' && response.result.settings.device === 'cpu'
+        ? 'GPUでの文字起こしに失敗したため、CPUで完了しました。'
+        : null;
+      if (gpuFallbackNotice || transcriptionFallbackNotice) {
         // 結果カード内の案内として表示する（再生中のスナックバーを消さないよう、スナックバーは使わない）。
-        this.lastRunNotice.set(gpuFallbackNotice);
+        this.lastRunNotice.set([transcriptionFallbackNotice, gpuFallbackNotice].filter(Boolean).join(' '));
       } else if (hasFallbackInTranscriptionResultValue(response.result) || this.hadRetryInCurrentRun()) {
         this.lastRunNotice.set('再試行またはフォールバックが発生しました。結果は取得できていますが、初回実行は失敗しています。');
       }
@@ -2266,9 +2246,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
 
     try {
       if (autoEntityCheckAfterTranscription && !this.transcriptionPipelineCanceling()) {
-        // whisper.cpp は、フィラーの例文（句読点を含む）をまねて句読点を付けて出力する
-        // （実測で99%の行が句読点で終わる）。ルールで全角化と欠けた文末だけを補い、
-        // 固有名詞チェックも同時に行う。
+        // 日本語の句読点を既存のルールで補い、固有名詞チェックを行う。
         console.info(`[LoTT][transcription][run_id=${runId}][frontend_stage=rule_punctuation_start]`);
         await this.runProofread('transcription', false, 'punct');
         autoEntityCheckAfterTranscription = false;
@@ -2278,14 +2256,14 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
         this.stopRunningTicker();
         const elapsed = this.runningSeconds();
         this.lastRunElapsedSeconds.set(elapsed);
-        // 所要時間ログと次回以降の予測にも、句読点付与までの総時間を使う。
+        // 所要時間ログにも、句読点付与までの総時間を使う。
         if (this.proofreadCompleted() && elapsed > 0) {
           const audioSeconds = this.resolveRuntimeLogAudioSeconds();
           if (audioSeconds && audioSeconds > 0) {
             this.recordEstimateSample({
               audioSeconds,
               elapsedSeconds: elapsed,
-              diarization: true,
+              diarization: this.diarization(),
               device: this.normalizeTranscriptionDevice(
                 this.lastObservedTranscriptionDevice ?? this.effectiveSpeechDevice()
               ),
@@ -2293,7 +2271,6 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
               createdAt: Date.now(),
               fileSizeBytes: this.selectedAudioFileSizeBytes()
             });
-            this.recalculateEstimatedTime(audioSeconds);
           }
         }
       }
@@ -2856,8 +2833,15 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
 
   private buildExportTranscriptionPayload(): ExportTranscriptionPayload {
     const segments = this.segmentRows;
+    const result = this.result();
+    let settings = result?.documentSettings;
+    if (result && this.resultSource() === 'transcription') {
+      const { language, model, engine, modelRevision, quantization, audioPreprocess } = result.settings;
+      settings = { language, model, engine, modelRevision, quantization, audioPreprocess };
+    }
     return buildExportTranscriptionPayloadValue({
       audioFileName: this.selectedAudioFileName,
+      settings,
       rows: segments.map((segment) => ({
         id: segment.id,
         startTime: segment.start,
@@ -2917,11 +2901,12 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     const importedResult: TranscriptionResult = {
       text: imported.text,
       segments: imported.segments,
+      documentSettings: imported.settings,
       settings: {
         model: 'imported-json',
         device: 'n/a',
         computeType: 'n/a',
-        language: imported.language ?? this.normalizeTranscriptionLanguage(this.transcriptionLanguage()),
+        language: imported.language ?? (this.transcriptionLanguage() || 'ja'),
         vadFilter: false,
         wordTimestamps: false
       },
@@ -2986,7 +2971,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   }
 
   isDiarizationModelMissing(): boolean {
-    return isDiarizationModelMissingValue(
+    return this.diarization() && isDiarizationModelMissingValue(
       this.diarizationModelChecked(),
       this.diarizationModelExists(),
       this.diarizationModelHasConfig()
@@ -3051,6 +3036,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       await this.checkGpuAvailability(true);
       if (this.vulkanBuild()) await this.refreshVulkanGpus(true);
       await this.checkTranscriptionRuntimeSupport();
+      this.scheduleTranscriptionPreparation();
     } finally {
       this.gpuRechecking.set(false);
       // 確定値を即座に描画へ反映させる（フレーム単位の遅延を回避）
@@ -3075,9 +3061,6 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
           this.buildVariant.set(result.buildVariant);
         }
         if (result.buildVariant === 'vulkan') {
-          if (this.whisperModel() !== 'turbo') {
-            this.whisperModel.set('turbo');
-          }
           this.vulkanAvailable.set(result.vulkanAvailable === true);
           this.vulkanGpuName.set(result.vulkanGpuName ?? '');
           this.devForceCpu.set(result.devForceCpu === true);
@@ -3098,7 +3081,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       this.openConfirmDialog({
         actionKind: 'deleteAllModels',
         title: 'すべて削除の確認',
-        message: 'ダウンロード済みの音声認識モデルと話者分離モデルをすべて削除します。再び利用するには、セットアップから約1.7GBの再ダウンロードが必要です。続行しますか？',
+        message: 'ダウンロード済みの文字起こしモデルと話者分離モデルを削除します。再び利用するには、セットアップから約2.46GBの再ダウンロードが必要です。続行しますか？',
         confirmLabel: 'すべて削除',
         cancelLabel: 'キャンセル',
         confirmColor: 'warn',
@@ -3113,6 +3096,8 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     this.devDeletingModels.set(true);
     this.devDeleteModelsResult.set(null);
     try {
+      this.transcriptionPreparation.schedule(null);
+      await this.transcriptionPreparation.settled();
       const target = this.devDeleteTarget();
       const result = await invoke<{ deleted: string[]; notFound: string[]; errors: string[] }>('dev_delete_downloaded_models', { target });
       this.devDeleteModelsResult.set(result);
@@ -3155,7 +3140,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   }
 
   async installEditorVoiceInputPack(): Promise<void> {
-    if (this.editorVoiceInputPackInstalling()) return;
+    if (this.setupRunning() || this.editorVoiceInputPackInstalling()) return;
     await this.performInstallEditorVoiceInputPack();
   }
 
@@ -3180,6 +3165,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       ));
     } finally {
       this.editorVoiceInputPackInstalling.set(false);
+      this.modelSetupCanceling.set(false);
       await this.checkEditorVoiceInputPackStatus();
     }
   }
@@ -3264,7 +3250,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   }
 
   async runFullSetup(): Promise<void> {
-    if (this.setupRunning()) return;
+    if (this.setupRunning() || this.editorVoiceInputPackInstalling()) return;
 
     this.setupRunning.set(true);
     this.setupProgressMap.set({});
@@ -3275,17 +3261,30 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     } finally {
       this.ngZone.run(() => {
         this.setupRunning.set(false);
+        this.modelSetupCanceling.set(false);
       });
       // モデルの導入後にGPU状態も再確認し、再起動なしで警告を更新する。
       await this.checkGpuAvailability(true);
       await this.checkAllSetupStatus();
       await this.checkTranscriptionRuntimeSupport();
+      this.scheduleTranscriptionPreparation();
       this.ngZone.run(() => {
         this.activeTabIndex.set(0);
       });
       // モデル取得後の最終GPU/セットアップ判定は invoke の外側で signal を更新する
       // ため、再起動やウィンドウ再フォーカスを待たずに画面へ反映する。
       this.appRef.tick();
+    }
+  }
+
+  async cancelModelSetup(): Promise<void> {
+    if (this.modelSetupCanceling() || (!this.setupRunning() && !this.editorVoiceInputPackInstalling())) return;
+    this.modelSetupCanceling.set(true);
+    try {
+      await invoke('cancel_model_setup');
+    } catch (error) {
+      this.modelSetupCanceling.set(false);
+      this.snackBar.open(this.normalizeErrorMessage(error), undefined, { duration: 5000 });
     }
   }
 
@@ -3365,14 +3364,10 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     this.runningTicker.stop();
   }
 
-  // 表示用の進捗を 1000ms ごとに滑らかに前進させる（表示専用。Python/Rust 側の処理には一切触れない）。
-  // - バックエンドからの離散イベント（runningProgress）を「後退しない」アンカーとして尊重する
-  // - 概算所要時間が分かるときは 経過時間/概算 で滑らかに進める（イベントが疎でも止まって見えない）
-  // - 概算が無いときは上限に向けて減速トリックルし、常に少しずつ動かす
+  // バックエンドが報告した進捗を表示し、工程間の後退を防ぐ。
   private startSmoothProgress(): void {
     this.stopSmoothProgress();
     this.displayProgress.set(0);
-    this.activeRunEstimatedSeconds = this.estimatedAvgSeconds();
     this.smoothProgressTicker.start(() => this.updateSmoothProgress(), 1000);
   }
 
@@ -3386,24 +3381,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     }
     const real = this.runningProgress();
     const shown = this.displayProgress();
-    // バックエンド値より後退させない。
-    let target = Math.max(shown, real);
-    const est = this.activeRunEstimatedSeconds;
-    if (est && est > 0) {
-      // 経過時間ベースの推定進捗。実完了イベントで前進する余地を残して 95% で頭打ちにする。
-      const timePct = Math.min(95, (this.runningSeconds() / est) * 100);
-      if (timePct > target) {
-        target = timePct;
-      }
-    } else if (target < 90) {
-      // 概算が無い初回時などのフォールバック：上限へ向けて減速しながら必ず少し動かす。
-      target = target + (90 - target) * 0.025;
-    }
-    // 実際に完了するまで 100% は出さない。
-    if (real < 100) {
-      target = Math.min(target, 99);
-    }
-    this.displayProgress.set(target);
+    this.displayProgress.set(Math.max(shown, real));
   }
 
   private startProofreadTicker(): void {
@@ -4440,7 +4418,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
         request: {
           wavBase64: prepared.wavBase64,
           maxCandidates: 3,
-          language: this.normalizeTranscriptionLanguage(this.transcriptionLanguage()),
+          language: this.voiceInputLanguage(),
           ...(context ? { context } : {})
         },
       });

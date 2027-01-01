@@ -424,12 +424,7 @@ export function stepTimeInputValuesValue(
   };
 }
 
-export function editorVoiceInputUnavailableTooltipValue(packChecked: boolean, vulkanBuild = false): string {
-  if (vulkanBuild) {
-    return packChecked
-      ? '音声入力には文字起こし用のモデル（whisper.cpp）が必要です。設定画面のセットアップを完了してください'
-      : '文字起こし用モデル（whisper.cpp）の状態を確認中です...';
-  }
+export function editorVoiceInputUnavailableTooltipValue(packChecked: boolean): string {
   return packChecked
     ? '音声入力を使うには、設定タブの「音声入力パック」からモデルをダウンロードしてください。'
     : '音声入力パックの状態を確認中です...';
@@ -607,10 +602,10 @@ export function secondsToEstimatedMinutesValue(seconds: number): number {
 }
 
 /**
- * ggml（whisper.cpp）で文字起こしした所要時間の記録に使う区分。faster-whisper の計算方式
+ * Cohereで文字起こしした所要時間の記録に使う区分。以前のエンジンの計算方式
  * （float16 など）とは速さが違うため、同じ区分に混ぜない。
  */
-export const GGML_ESTIMATE_PROFILE = 'whisper.cpp';
+export const GGML_ESTIMATE_PROFILE = 'cohere_2b_q8';
 
 export function pickRuntimeEstimateSamplesValue(
   samples: ReadonlyArray<RuntimeEstimateSample>,
@@ -1050,11 +1045,9 @@ export function normalizeThemeModeValue(value: unknown): NormalizedThemeMode {
 }
 
 export function normalizeTranscriptionLanguageValue(
-  valueRaw: string,
-  supportedOptions: ReadonlyArray<{ value: string }>
+  valueRaw: string
 ): string {
-  const value = (valueRaw ?? '').trim().toLowerCase();
-  return supportedOptions.some((option) => option.value === value) ? value : 'ja';
+  return valueRaw.trim().toLowerCase();
 }
 
 export function normalizeTranscriptionDeviceValue(valueRaw: string): NormalizedTranscriptionDevice {
@@ -1109,7 +1102,7 @@ export function diarizationGpuFallbackNoticeValue(
   result: { diarization?: { gpuFallback?: boolean | null } | null }
 ): string | null {
   return result.diarization?.gpuFallback === true
-    ? 'GPUでの話者分離に失敗したため、話者分離だけCPUで処理しました。処理時間が長くなっています。GPUのドライバーを最新にすると改善することがあります。'
+    ? 'GPUで話者分離に失敗したため、話者分離はCPUで完了しました。'
     : null;
 }
 
@@ -1211,7 +1204,7 @@ export function stripRemovedSettingsValue(settings: unknown): AppSettingsV1 {
     if (diarization.device !== undefined) out.diarization.device = diarization.device;
     if (diarization.speakerCount !== undefined) out.diarization.speakerCount = diarization.speakerCount;
   }
-  for (const key of ['proofread', 'playback', 'export', 'ui'] as const) {
+  for (const key of ['proofread', 'playback', 'export', 'ui', 'voiceInput'] as const) {
     if (raw[key] && typeof raw[key] === 'object') {
       (out as Record<string, unknown>)[key] = raw[key];
     }
@@ -1230,10 +1223,7 @@ export function resolveGeneralAppSettingsValue(
     resolved.transcriptionDevice = normalizeTranscriptionDeviceValue(transcription.device);
   }
   if (transcription && typeof transcription.language === 'string') {
-    resolved.transcriptionLanguage = normalizeTranscriptionLanguageValue(
-      transcription.language,
-      options.transcriptionLanguageOptions
-    );
+    resolved.transcriptionLanguage = normalizeTranscriptionLanguageValue(transcription.language);
   }
   if (transcription && typeof transcription.ggmlGpuUuid === 'string') {
     resolved.ggmlGpuUuid = transcription.ggmlGpuUuid.trim();

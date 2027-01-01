@@ -8,7 +8,7 @@
       powershell -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1 [-SkipEngines] [-SkipPython] [-WhisperOnly] [-PythonOnly]
 
     配置先（いずれも git 管理外）:
-      src-tauri\resources\speech-engines\{whisper,nemo}\  whisper.cpp / NeMo-Speech.cpp の Vulkan 版（固定 commit からビルド）
+      src-tauri\resources\speech-engines\{cohere,nemo,whisper}\  Full 版の Vulkan 対応エンジン（固定 commit からビルド）
       %LOCALAPPDATA%\lott-ggml-speech-build\python-<版>-build\  ビルド用の Python 3.12 embeddable（同梱しない）
 
     - Vulkan / Editor 版は LLM / Python を同梱しない。Editor は Whisper のみ、Vulkan は Whisper と NeMo を同梱する。
@@ -82,13 +82,13 @@ function Copy-VcRuntime([string]$Dest) {
 # ---- 1. whisper.cpp / NeMo-Speech.cpp（Vulkan） ---------------------------------
 if ($PythonOnly) { $SkipEngines = $true }
 if (-not $SkipEngines) {
-    $engineLabel = if ($WhisperOnly) { 'whisper.cpp（Vulkan）' } else { 'whisper.cpp / NeMo-Speech.cpp（Vulkan）' }
+    $engineLabel = if ($WhisperOnly) { 'whisper.cpp（Vulkan）' } else { 'transcribe.cpp / NeMo-Speech.cpp / whisper.cpp（Vulkan）' }
     Log "ggml エンジン $engineLabel をビルドして同梱先へ配置"
     $buildArgs = @('-Backend', 'vulkan', '-EnginesDir', $EnginesDir, '-SkipModels')
     if ($WhisperOnly) { $buildArgs += '-SkipNemo' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'setup-ggml-speech-windows.ps1') @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'ggml エンジンのビルドに失敗しました。' }
-    $enginesToCopy = @('whisper', 'nemo')
+    $enginesToCopy = @('whisper', 'cohere', 'nemo')
     if ($WhisperOnly) { $enginesToCopy = @('whisper') }
     foreach ($engine in $enginesToCopy) {
         Copy-VcRuntime (Join-Path $EnginesDir "$engine\bin")

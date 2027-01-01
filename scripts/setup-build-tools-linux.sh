@@ -2,7 +2,7 @@
 # setup-build-tools-linux.sh
 # Windows の setup-build-tools.bat（NSIS）に相当する Linux 版ビルドスクリプト。
 # .deb / .AppImage パッケージを配布ライン別にビルドする。
-# 引数無しは Full（whisper.cpp + NeMo-Speech.cpp の Vulkan 版）、--editor は whisper.cpp のみの軽量 Editor。
+# 引数無しは Full（transcribe.cpp、NeMo-Speech.cpp、whisper.cpp の Vulkan 版）、--editor は Editor。
 #
 # 手順: ggml 音声エンジン（Vulkan）のビルドと配置 -> LGPL ffmpeg（Full のみ）-> ライセンス収集
 #       -> tauri build（deb + appimage）-> AppImage の再パッケージ（EGL / GTK IME / GStreamer の補正と検証）
@@ -196,7 +196,7 @@ echo "[OK] $("${TAURI_CMD[@]}" -V)"
 echo ""
 
 # --- ggml 音声エンジン（Vulkan）のビルドと配置 ---
-# whisper.cpp / NeMo-Speech.cpp を固定 commit からビルドし、同梱先（src-tauri/resources/speech-engines）へ置く。
+# 音声エンジンを固定 commit からビルドし、同梱先（src-tauri/resources/speech-engines）へ置く。
 # モデルは同梱しない（初回起動後にアプリのセットアップ画面から取得する）。
 # GPU ドライバー（ICD）は同梱せず、ホストのものを使う。Vulkan ローダー（libvulkan.so.1）はホストのものを優先し、
 # 無い PC 向けのフォールバックだけを専用ディレクトリ speech-engines/vulkan-loader/ へ同梱する（下記）。
@@ -215,12 +215,15 @@ if [[ ! -x "$ENGINES_DIR/whisper/bin/whisper-cli" ]]; then
   exit 1
 fi
 if [[ "$BUILD_VARIANT" == "editor" ]]; then
-  if [[ -e "$ENGINES_DIR/nemo" ]]; then
-    echo "[ERROR] Editor 版に NeMo エンジンを含めてはいけません: $ENGINES_DIR/nemo" >&2
+  if [[ -e "$ENGINES_DIR/nemo" || -e "$ENGINES_DIR/cohere" ]]; then
+    echo "[ERROR] Editor 版の音声エンジンには whisper.cpp のみを同梱します。" >&2
     exit 1
   fi
 elif [[ ! -x "$ENGINES_DIR/nemo/bin/nemo-speech" ]]; then
   echo "[ERROR] nemo-speech が配置されていません: $ENGINES_DIR/nemo/bin/nemo-speech" >&2
+  exit 1
+elif [[ ! -x "$ENGINES_DIR/cohere/bin/lott-cohere" ]]; then
+  echo "[ERROR] lott-cohere が配置されていません: $ENGINES_DIR/cohere/bin/lott-cohere" >&2
   exit 1
 fi
 # --- フォールバック用 Vulkan ローダー（Ubuntu の libvulkan1）---
@@ -428,12 +431,15 @@ if compgen -G "$APPIMAGE_DIR/*.AppDir" >/dev/null 2>&1; then
         exit 1
       fi
       if [[ "$BUILD_VARIANT" == "editor" ]]; then
-        if find "$appdir" -type f -name nemo-speech | grep -q .; then
-          echo "[ERROR] Editor 版の AppDir に nemo-speech が入っています（Editor は whisper.cpp のみ）。" >&2
+        if find "$appdir" -type f \( -name nemo-speech -o -name lott-cohere \) | grep -q .; then
+          echo "[ERROR] Editor 版の AppDir の音声エンジンには whisper.cpp のみを同梱します。" >&2
           exit 1
         fi
       elif ! find "$appdir" -type f -name nemo-speech -perm -u+x | grep -q .; then
         echo "[ERROR] Full 版の AppDir に nemo-speech がありません。" >&2
+        exit 1
+      elif ! find "$appdir" -type f -name lott-cohere -perm -u+x | grep -q .; then
+        echo "[ERROR] Full 版の AppDir に lott-cohere がありません。" >&2
         exit 1
       fi
 
@@ -612,5 +618,9 @@ if ! python3 scripts/collect_release_artifacts.py \
   exit 1
 fi
 echo ""
-echo "[INFO] Whisper / Silero VAD / Nemotron のモデルは同梱していません。初回起動後にアプリのセットアップ画面から取得してください。"
+if [[ "$BUILD_VARIANT" == "editor" ]]; then
+  echo "[INFO] マイク入力を使う場合は、アプリの設定画面から音声入力パックを取得してください。"
+else
+  echo "[INFO] 初回起動後に、セットアップ画面から Cohere と Nemotron のモデルを取得してください。マイク入力パックは設定画面から任意で取得できます。"
+fi
 echo "[INFO] GPU 実行にはホスト側の Vulkan ドライバー（GPU 用 ICD）が必要です。無ければ CPU で動作します（libvulkan.so.1 がホストに無い場合は同梱のフォールバックを使います）。"

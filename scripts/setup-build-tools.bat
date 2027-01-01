@@ -81,7 +81,7 @@ echo.
 if /I "%BUILD_VARIANT%"=="editor" goto :describe_editor
 echo Included in installer:
 echo   - App executable (lott.exe)
-echo   - whisper.cpp / NeMo-Speech.cpp Vulkan builds (resources/speech-engines/)
+echo   - transcribe.cpp / NeMo-Speech.cpp / whisper.cpp Vulkan builds (resources/speech-engines/)
 echo   - LGPL FFmpeg CLI (resources/ffmpeg/)
 echo   - Third-party license texts (licenses/)
 echo.
@@ -151,7 +151,7 @@ echo.
 :: Python はアプリに同梱しない。下の ffmpeg 取得・ライセンス収集・成果物整理だけに使う
 :: （prepare-vulkan-bundle-windows.ps1 の $BuildPythonDir と同じパス）
 if /I "%BUILD_VARIANT%"=="editor" goto :prepare_editor_whisper_bundle
-echo [INFO] Preparing speech engines (whisper.cpp / NeMo-Speech.cpp, build-only Python)...
+echo [INFO] Preparing speech engines (transcribe.cpp / NeMo-Speech.cpp / whisper.cpp, build-only Python)...
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1
 if errorlevel 1 (
   echo [ERROR] Failed to prepare the speech engines.

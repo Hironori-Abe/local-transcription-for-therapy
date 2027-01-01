@@ -23,6 +23,7 @@ set "FRONTEND_URL=http://127.0.0.1:4200"
 
 if not exist "python_sidecar\speech-engines\whisper\bin\whisper-cli.exe" goto :err_engines
 if not exist "python_sidecar\speech-engines\nemo\bin\nemo-speech.exe" goto :err_engines
+if not exist "python_sidecar\speech-engines\cohere\bin\lott-cohere.exe" goto :err_engines
 if not exist "src-tauri\resources\ffmpeg\ffmpeg.exe" (
   echo [WARN] LGPL ffmpeg was not found in src-tauri\resources\ffmpeg. Audio decoding falls back to ffmpeg on PATH.
   echo        To fetch it: scripts\setup-dev.bat --skip-npm --skip-engines --skip-models

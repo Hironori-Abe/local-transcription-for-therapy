@@ -57,17 +57,13 @@
           <p class="gpu-setup-desc">インストールが壊れている可能性があります。アプリを再インストールしてください（ダウンロード済みのモデルはそのまま使えます）。</p>
         </div>
 
-        <!-- Vulkan 版: GPU が見つからない（CPU で動くが遅い） -->
-        <div *ngIf="vulkanBuild() && vulkanAvailable() === false && !isTranscriptionTabDisabled()" class="gpu-setup-banner cpu-setup-banner">
+        <!-- GPU ドライバーの案内 -->
+        <div *ngIf="gpuDriverHint() && !isTranscriptionTabDisabled()" class="gpu-setup-banner">
           <div class="gpu-setup-banner-header">
             <mat-icon class="material-symbols-outlined gpu-setup-icon">info</mat-icon>
-            <span class="gpu-setup-title">{{ devForceCpu() ? '開発オプション: CPU強制（LOTT_DEV_FORCE_CPU）のため、CPUで処理します' : gpuDriverHint() ? 'GPUのドライバーを確認してください' : 'GPUが見つからないため、CPUで処理します' }}</span>
+            <span class="gpu-setup-title">GPUのドライバーを確認してください</span>
           </div>
           <p *ngIf="gpuDriverHint()" class="gpu-setup-desc">{{ gpuDriverHint() }}</p>
-          <p class="gpu-setup-desc">
-            このままでも使えますが、文字起こし・話者分離に時間がかかります（目安: GPU の数倍〜十数倍）。
-            GPU を搭載している場合は、GPU メーカー（NVIDIA / AMD / Intel）の最新ドライバーを入れてから「GPU を再確認」を押してください。
-          </p>
           <div class="gpu-setup-recheck">
             <button mat-flat-button color="primary" class="gpu-setup-recheck-btn" [disabled]="gpuRechecking()"
               (click)="recheckGpuRuntime()">
@@ -80,23 +76,31 @@
         <!-- 統合セットアップブロック -->
         <div *ngIf="needsFullSetup()" class="unified-setup-block">
           <p class="unified-setup-title">初期セットアップが必要です</p>
+          <p *ngIf="allSetupStatus()?.diarization && !allSetupStatus()?.cohere2bQ8" class="setup-guide-note">
+            準備済みの話者分離モデルを使用します。今回は文字起こしモデル（約2.35GB）を取得します。
+          </p>
+          <p *ngIf="!allSetupStatus()?.diarization && !allSetupStatus()?.cohere2bQ8" class="setup-guide-note">
+            初回のダウンロード量は合計約2.46GBです。
+          </p>
 
           <!-- コンポーネント一覧 -->
           <div class="setup-component-list">
-            <!-- 音声認識モデル（whisper.cpp） -->
+            <!-- 文字起こしモデル -->
             <div class="setup-component-row" *ngIf="transcriptionTabVisible()">
               <mat-icon class="setup-comp-icon material-symbols-outlined"
-                [class.setup-comp-ok]="allSetupStatus()?.whisperTurbo"
-                [class.setup-comp-missing]="!allSetupStatus()?.whisperTurbo"
-                [class.setup-comp-downloading]="setupProgressMap()['whisper_turbo']?.status === 'downloading'">{{
-                setupProgressMap()['whisper_turbo']?.status === 'downloading' ? 'downloading' :
-                (allSetupStatus()?.whisperTurbo || setupProgressMap()['whisper_turbo']?.status === 'done' || setupProgressMap()['whisper_turbo']?.status === 'skipped') ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
-              <span class="setup-comp-name">音声認識モデル（Whisper large-v3-turbo・無音検出）</span>
-              <span class="setup-comp-size">約 1.6 GB</span>
+                [class.setup-comp-ok]="allSetupStatus()?.cohere2bQ8"
+                [class.setup-comp-missing]="!allSetupStatus()?.cohere2bQ8"
+                [class.setup-comp-downloading]="setupProgressMap()['cohere_2b_q8']?.status === 'downloading'">{{
+                setupProgressMap()['cohere_2b_q8']?.status === 'downloading' ? 'downloading' :
+                allSetupStatus()?.cohere2bQ8 ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
+              <span class="setup-comp-name">文字起こしモデル（Cohere Transcribe 2.0 2B Q8_0）</span>
+              <span class="setup-comp-size">約 2.35 GB</span>
+              <button mat-button type="button" class="setup-license-btn"
+                (click)="toggleSetupLicense('cohere')">{{ setupLicenseModel() === 'cohere' ? 'ライセンスを閉じる' : 'ライセンス（Apache-2.0）' }}</button>
               <span class="setup-comp-progress"
-                [class.setup-comp-progress-error]="setupProgressMap()['whisper_turbo']?.status === 'error'"
-                [class.setup-comp-progress-done]="setupProgressMap()['whisper_turbo']?.status === 'done' || setupProgressMap()['whisper_turbo']?.status === 'skipped'"
-                *ngIf="setupProgressMap()['whisper_turbo'] as p">{{ setupProgressLabel(p) }}</span>
+                [class.setup-comp-progress-error]="setupProgressMap()['cohere_2b_q8']?.status === 'error'"
+                [class.setup-comp-progress-done]="setupProgressMap()['cohere_2b_q8']?.status === 'done' || setupProgressMap()['cohere_2b_q8']?.status === 'skipped'"
+                *ngIf="setupProgressMap()['cohere_2b_q8'] as p">{{ setupProgressLabel(p) }}</span>
             </div>
             <!-- 話者分離モデル -->
             <div class="setup-component-row" *ngIf="transcriptionTabVisible()">
@@ -109,7 +113,7 @@
               <span class="setup-comp-name">話者分離モデル（Nemotron-3-Diarization）</span>
               <span class="setup-comp-size">約 0.1 GB</span>
               <button mat-button type="button" class="setup-license-btn"
-                (click)="toggleNemotronLicense()">{{ setupLicenseText() ? 'ライセンスを閉じる' : 'ライセンス（OpenMDW-1.1）' }}</button>
+                (click)="toggleSetupLicense('nemotron')">{{ setupLicenseModel() === 'nemotron' ? 'ライセンスを閉じる' : 'ライセンス（OpenMDW-1.1）' }}</button>
               <span class="setup-comp-progress"
                 [class.setup-comp-progress-error]="setupProgressMap()['diarization']?.status === 'error'"
                 [class.setup-comp-progress-done]="setupProgressMap()['diarization']?.status === 'done' || setupProgressMap()['diarization']?.status === 'skipped'"
@@ -117,9 +121,9 @@
             </div>
           </div>
 
-          <!-- Nemotron-3-Diarization のライセンス本文（ダウンロード前に確認できるようにする） -->
           <div *ngIf="setupLicenseText()" class="setup-license-panel">
-            <p class="setup-guide-note">話者分離モデル Nemotron-3-Diarization（NVIDIA）は、次のライセンスで提供されています。ダウンロードすると、この条件に同意したものとみなされます。</p>
+            <p class="setup-guide-note" *ngIf="setupLicenseModel() === 'nemotron'">話者分離モデル Nemotron-3-Diarization（NVIDIA）のライセンスです。ダウンロードすると、この条件に同意したものとみなされます。</p>
+            <p class="setup-guide-note" *ngIf="setupLicenseModel() === 'cohere'">文字起こしモデル Cohere Transcribe 2.0 のライセンスです。</p>
             <pre class="setup-license-text">{{ setupLicenseText() }}</pre>
           </div>
 
@@ -131,25 +135,32 @@
               <div class="diarization-error-title">話者分離モデルのダウンロードに失敗しました</div>
               <div class="diarization-error-message">{{ setupProgressMap()['diarization']?.message }}</div>
               <div class="diarization-error-actions">
-                <button mat-flat-button color="primary" [disabled]="setupRunning()" (click)="runFullSetup()">もう一度ダウンロード</button>
+                <button mat-flat-button color="primary" [disabled]="setupRunning() || editorVoiceInputPackInstalling()" (click)="runFullSetup()">ダウンロードを再開</button>
               </div>
             </div>
           </div>
 
+          <p class="copy-status error-text" *ngIf="setupProgressMap()['_error'] as e">{{ e.message }}</p>
+
           <!-- アクションボタン -->
           <div class="actions-row unified-setup-actions" *ngIf="!setupRunning()">
-            <button mat-flat-button color="primary" [disabled]="setupRunning()" (click)="runFullSetup()">
-              不足しているファイルをすべてダウンロード
+            <button mat-flat-button color="primary" [disabled]="editorVoiceInputPackInstalling()" (click)="runFullSetup()">
+              {{ setupProgressMap()['_error'] || setupProgressMap()['cohere_2b_q8']?.status === 'error' ? 'ダウンロードを再開' : '不足しているファイルをすべてダウンロード' }}
             </button>
             <button mat-stroked-button (click)="onRecheckAllSetupStatus()">
               再チェック
             </button>
+            <button mat-stroked-button *ngIf="allSetupStatus()?.cohere2bQ8 && !allSetupStatus()?.diarization"
+              (click)="diarization.set(false)">話者分離なしで続ける</button>
           </div>
 
           <!-- 実行中表示 -->
           <div class="unified-setup-running" *ngIf="setupRunning()">
             <mat-spinner diameter="18" strokeWidth="2"></mat-spinner>
             <span>ダウンロード中... インターネット接続が必要です。大きなファイルがあるため数十分かかる場合があります。</span>
+            <button mat-stroked-button [disabled]="modelSetupCanceling()" (click)="cancelModelSetup()">
+              {{ modelSetupCanceling() ? '中止しています...' : 'ダウンロードを中止' }}
+            </button>
           </div>
         </div>
 
@@ -184,19 +195,20 @@
                 音声ファイル: {{ getAudioDurationMessage() }}
                 <ng-container *ngIf="speechDeviceLine()">
                   <span class="estimate-separator"> / </span>
-                  <span [class.speech-device-cpu]="speechRunsOnCpu()">{{ speechDeviceLine() }}</span>
+                  <span [class.speech-device-cpu]="speechRunsOnCpu()">処理装置　{{ speechDeviceLine() }}</span>
                 </ng-container>
-                <span class="estimate-separator"> / </span>
-                {{ getEstimatedTimeLabel() }}: {{ getEstimatedTimeMessage() }}
               </p>
               <p *ngIf="devForceCpu()" class="estimate-line dev-force-cpu-badge">開発オプション: CPU強制（LOTT_DEV_FORCE_CPU）</p>
             </div>
 
             <div class="prompt-row">
+              <button mat-stroked-button [attr.aria-pressed]="diarization()"
+                [disabled]="transcriptionPipelineRunning() || proofreadRunning() || diarizationRunning()"
+                (click)="diarization.set(!diarization())">話者分離 {{ diarization() ? 'オン' : 'オフ' }}</button>
               <mat-form-field appearance="outline" class="speaker-count-field">
                 <mat-label>話者数</mat-label>
                 <mat-select
-                  [disabled]="running() || proofreadRunning() || diarizationRunning() || isDiarizationModelMissing()"
+                  [disabled]="!diarization() || running() || proofreadRunning() || diarizationRunning() || isDiarizationModelMissing()"
                   [value]="speakerCount()" (valueChange)="onSpeakerCountChange($event)">
                   <mat-option *ngFor="let count of speakerCountOptions" [value]="count">
                     {{ count }}
@@ -221,7 +233,7 @@
             <div class="actions-row run-controls-row">
               <button mat-flat-button class="run-exec-btn" [color]="transcriptionPipelineRunning() ? 'warn' : 'accent'"
                 [ngClass]="{ 'run-exec-btn-warn': transcriptionPipelineRunning() }"
-                [disabled]="isTranscriptionTabDisabled() || (!transcriptionPipelineRunning() && (proofreadRunning() || diarizationRunning())) || transcriptionRunLockedByImport() || !selectedAudioPath() || transcriptionPipelineCanceling() || audioFileLoading()"
+                [disabled]="isTranscriptionTabDisabled() || (!transcriptionPipelineRunning() && (proofreadRunning() || diarizationRunning() || transcriptionLanguageUnsupported())) || transcriptionRunLockedByImport() || !selectedAudioPath() || transcriptionPipelineCanceling() || audioFileLoading()"
                 (click)="transcriptionPipelineRunning() ? requestCancelRun('transcriptionPipeline') : runTranscription()">
                 {{
                 transcriptionPipelineRunning()
@@ -229,6 +241,9 @@
                 : '文字起こし開始'
                 }}
               </button>
+              <p *ngIf="transcriptionLanguageUnsupported()" class="error">
+                保存済みの言語「{{ transcriptionLanguage() || '未指定' }}」は文字起こしに使用できません。設定タブで対象言語を選び直してください。
+              </p>
               <p *ngIf="transcriptionPipelineRunning()">文字起こし・話者分離・句読点付与を処理中です。しばらくお待ちください...</p>
               <ng-container *ngIf="result() && lastRunElapsedSeconds() > 0">
                 <p class="copy-status">所要時間: {{ formatElapsedMinuteSecond(lastRunElapsedSeconds())}}</p>
@@ -332,7 +347,7 @@
                 <mat-form-field appearance="outline" class="dev-delete-select">
                   <mat-label>削除対象</mat-label>
                   <mat-select [value]="devDeleteTarget()" (valueChange)="devDeleteTarget.set($event)" [disabled]="devDeletingModels()">
-                    <mat-option value="whisper_turbo">音声認識モデル（Whisper turbo・無音検出）</mat-option>
+                    <mat-option value="cohere_2b_q8">文字起こしモデル（Cohere 2B Q8_0）</mat-option>
                     <mat-option value="diarization">話者分離モデル（Nemotron）</mat-option>
                     <mat-option value="all">すべて</mat-option>
                   </mat-select>
@@ -370,14 +385,17 @@
               <div class="section-separator"><span>文字起こし・話者分離</span></div>
               <div class="actions-row settings-llm-row compute-env-row">
                 <mat-form-field appearance="outline" class="settings-llm-field transcription-language-field">
-                  <mat-label>対象言語</mat-label>
-                  <mat-select [disabled]="running() || proofreadRunning() || diarizationRunning()"
+                  <mat-label>文字起こしの対象言語</mat-label>
+                  <mat-select [disabled]="transcriptionPipelineRunning() || proofreadRunning() || diarizationRunning()"
                     [value]="transcriptionLanguage()" (valueChange)="onTranscriptionLanguageChange($event)">
                     <mat-option *ngFor="let option of transcriptionLanguageOptions" [value]="option.value">
                       {{ option.label }}
                     </mat-option>
                   </mat-select>
                 </mat-form-field>
+                <p *ngIf="transcriptionLanguageUnsupported()" class="error">
+                  保存済みの言語「{{ transcriptionLanguage() || '未指定' }}」は文字起こしに使用できません。対象言語を選び直してください。
+                </p>
               </div>
               <div class="actions-row settings-llm-row">
                 <!-- 音声エンジンが使う GPU。自動は「単体 GPU の中で VRAM 最大 → 無ければ内蔵 GPU」。 -->
@@ -403,7 +421,7 @@
                 <ng-container *ngIf="legacyCudaData().length > 0">
                   <p class="estimate-line">
                     以前の版で使っていたデータが残っています（合計 {{ legacyCudaDataTotalLabel() }}）。この版では使いません。不要であれば削除できます。
-                    <ng-container *ngIf="editorOnlyBuild">現在のWhisper音声入力モデルは削除しません。</ng-container>
+                    現在のWhisper音声入力モデルは削除しません。
                     <ng-container *ngIf="vulkanBuild()">この版の音声認識・話者分離モデルは削除しません。</ng-container>
                   </p>
                   <ul class="legacy-data-list">
@@ -427,16 +445,16 @@
               </div>
             </ng-container>
 
-            <!-- 音声入力パック（Editor 版だけ。フル機能版は文字起こしと同じモデルを使うため不要） -->
-            <ng-container *ngIf="editorOnlyBuild">
+            <!-- マイク入力の任意パック -->
+            <ng-container *ngIf="editorOnlyBuild || vulkanBuild()">
               <div class="section-separator"><span>音声入力パック</span></div>
               <div class="voice-input-pack-panel">
                 <div class="actions-row settings-llm-row">
                   <mat-form-field appearance="outline" class="settings-llm-field transcription-language-field">
-                    <mat-label>対象言語</mat-label>
-                    <mat-select [disabled]="running() || proofreadRunning() || diarizationRunning()"
-                      [value]="transcriptionLanguage()" (valueChange)="onTranscriptionLanguageChange($event)">
-                      <mat-option *ngFor="let option of transcriptionLanguageOptions" [value]="option.value">
+                    <mat-label>マイク入力の対象言語</mat-label>
+                    <mat-select [disabled]="voiceInputRecordingSegmentId() !== null || voiceInputProcessingSegmentId() !== null"
+                      [value]="voiceInputLanguage()" (valueChange)="onVoiceInputLanguageChange($event)">
+                      <mat-option *ngFor="let option of voiceInputLanguageOptions" [value]="option.value">
                         {{ option.label }}
                       </mat-option>
                     </mat-select>
@@ -464,7 +482,7 @@
                     [value]="editorVoiceInputInstallPercent() ?? 0"></mat-progress-bar>
                 </div>
                 <p class="reader-hint voice-input-pack-note">
-                  音声入力は最大15秒の録音をローカルで処理し、入力候補を生成します。録音後の解析と候補の提示には時間がかかります。
+                  音声入力は最大15秒の録音をローカルで処理し、入力候補を生成します。
                 </p>
                 <p class="reader-hint voice-input-pack-note"
                   *ngIf="editorVoiceInputPackChecked() && !editorVoiceInputPackStatus()?.installed">
@@ -490,10 +508,13 @@
                 </div>
                 <div class="actions-row">
                   <button mat-flat-button color="primary"
-                    [disabled]="editorVoiceInputPackInstalling() || editorVoiceInputPackDeleting() || editorVoiceInputPackStatus()?.installed"
+                    [disabled]="setupRunning() || editorVoiceInputPackInstalling() || editorVoiceInputPackDeleting() || editorVoiceInputPackStatus()?.installed"
                     (click)="installEditorVoiceInputPack()">
                     <mat-icon class="material-symbols-outlined">download</mat-icon>
-                    {{ editorVoiceInputPackStatus()?.installed ? '導入済み' : (editorVoiceInputPackInstalling() ? '導入中...' : '音声入力パックをダウンロード') }}
+                    {{ editorVoiceInputPackStatus()?.installed ? '導入済み' : (editorVoiceInputPackInstalling() ? '導入中...' : editorVoiceInputPackProgressMap()['_error'] ? 'ダウンロードを再開' : '音声入力パックをダウンロード') }}
+                  </button>
+                  <button *ngIf="editorVoiceInputPackInstalling()" mat-stroked-button [disabled]="modelSetupCanceling()" (click)="cancelModelSetup()">
+                    {{ modelSetupCanceling() ? '中止しています...' : 'ダウンロードを中止' }}
                   </button>
                   <button mat-stroked-button [disabled]="editorVoiceInputPackInstalling() || editorVoiceInputPackDeleting()"
                     (click)="checkEditorVoiceInputPackStatus()">
@@ -538,8 +559,10 @@
               <ul>
                 <li>Tauri（Apache-2.0 / MIT）</li>
                 <li>Angular / Angular Material（MIT）</li>
+                <li>transcribe.cpp / ggml（MIT）<br>
+                  文字起こしに使用。</li>
                 <li>whisper.cpp / ggml（MIT, ggml-org）<br>
-                  文字起こし・音声入力に使用。</li>
+                  マイク入力に使用。</li>
                 <li>NeMo-Speech.cpp（Apache-2.0, NVIDIA）/ sentencepiece（Apache-2.0）<br>
                   話者分離に使用。</li>
                 <li>FFmpeg CLI（LGPLv3, BtbN LGPL build）<br>
@@ -552,10 +575,13 @@
               <p class="info-section-title">モデルのライセンス・帰属表示</p>
               <ul>
                 <li>
-                  文字起こしモデル: OpenAI Whisper large-v3-turbo（MIT / OpenAI）。ggml 形式（<code>ggerganov/whisper.cpp</code>）
+                  文字起こしモデル: Cohere Transcribe 2.0 2B Q8_0（Apache-2.0 / Cohere Labs）。GGUF 形式
                 </li>
                 <li>
-                  無音検出モデル: Silero VAD（MIT）。ggml 形式（<code>ggml-org/whisper-vad</code>）
+                  マイク入力モデル: OpenAI Whisper large-v3-turbo（MIT / OpenAI）。ggml 形式（<code>ggerganov/whisper.cpp</code>）
+                </li>
+                <li>
+                  マイク入力の無音検出モデル: Silero VAD（MIT）。ggml 形式（<code>ggml-org/whisper-vad</code>）
                 </li>
                 <li>
                   話者分離モデル: NVIDIA Nemotron-3-Diarization（OpenMDW-1.1）<br>

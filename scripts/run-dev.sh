@@ -137,7 +137,8 @@ check_linux_audio_plugins
 
 WHISPER_BIN="${LOTT_WHISPER_CPP_BIN:-$ROOT_DIR/python_sidecar/speech-engines/whisper/bin/whisper-cli}"
 NEMO_BIN="${LOTT_NEMO_SPEECH_BIN:-$ROOT_DIR/python_sidecar/speech-engines/nemo/bin/nemo-speech}"
-if [[ ! -x "$WHISPER_BIN" || ! -x "$NEMO_BIN" ]]; then
+COHERE_BIN="${LOTT_COHERE_CPP_BIN:-$ROOT_DIR/python_sidecar/speech-engines/cohere/bin/lott-cohere}"
+if [[ ! -x "$WHISPER_BIN" || ! -x "$NEMO_BIN" || ! -x "$COHERE_BIN" ]]; then
   die "ggml speech engines were not found. Run: bash scripts/setup-dev.sh (or bash scripts/setup-ggml-speech-linux.sh)"
 fi
 

@@ -55,6 +55,7 @@ SENTENCEPIECE_COMMIT="31646a467d2051eb904e0b45de3a73e91fe1c1e3" # v0.2.1
 
 # 形式: 配置先相対パス|URL|SHA-256
 MODELS=(
+  "cohere-transcribe-2.0/cohere-transcribe-2.0-Q8_0.gguf|https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf|5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca"
   "whisper-ggml/ggml-large-v3-turbo.bin|https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin|1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
   "whisper-ggml/ggml-silero-v6.2.0.bin|https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin|2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
   "nemotron-3-diarization/Nemotron-3-Diarization.q8_0.gguf|https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/f667ed73aee57d40cc39428eb768b4fd87a0a29e/Nemotron-3-Diarization.q8_0.gguf|08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1"
@@ -210,6 +211,25 @@ build_whisper() {
   rm -rf "$dest" && mv "$dest.tmp" "$dest"
 }
 
+build_cohere() {
+  local commit=fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+  local src="$WORK/src/transcribe.cpp" build="$WORK/build/cohere-$BACKEND"
+  local dest="$ENGINES_DIR/cohere" gpu=OFF
+  checkout transcribe.cpp https://github.com/handy-computer/transcribe.cpp.git "$commit"
+  git -C "$src" submodule update --init --recursive --quiet
+  [ "$BACKEND" = "vulkan" ] && gpu=ON
+  log "ビルド: transcribe.cpp（$BACKEND）"
+  cmake -S "$REPO_ROOT/scripts/cohere-runner" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DLOTT_TRANSCRIBE_SOURCE="$src" -DTRANSCRIBE_VULKAN="$gpu" -DGGML_NATIVE=OFF >"$LOGS/cohere.log" 2>&1
+  cmake --build "$build" -j "$JOBS" --target lott-cohere >>"$LOGS/cohere.log" 2>&1
+  mkdir -p "$dest.tmp/bin"
+  cp "$build/bin/lott-cohere" "$dest.tmp/bin/"
+  cp "$src/LICENSE" "$dest.tmp/LICENSE-transcribe.cpp.txt"
+  printf 'transcribe.cpp %s\nbackend %s\n' "$commit" "$BACKEND" >"$dest.tmp/BUILD_INFO.txt"
+  finalize_engine_bin "$dest.tmp/bin"
+  rm -rf "$dest" && mv "$dest.tmp" "$dest"
+}
+
 build_nemo() {
   checkout NeMo-Speech.cpp "$NEMO_SPEECH_REPO" "$NEMO_SPEECH_COMMIT" --recurse
   local preset="$BACKEND-diar"
@@ -236,7 +256,7 @@ build_nemo() {
 download_models() {
   for entry in "${MODELS[@]}"; do
     IFS='|' read -r rel url sha <<<"$entry"
-    if [ "$SKIP_NEMO" -eq 1 ] && [[ "$rel" == nemotron-* ]]; then continue; fi
+    if [ "$SKIP_NEMO" -eq 1 ] && [[ "$rel" == nemotron-* || "$rel" == cohere-* ]]; then continue; fi
     local path="$MODELS_DIR/$rel"
     if [ -f "$path" ] && echo "$sha  $path" | sha256sum -c --status; then
       log "取得済み: $rel"
@@ -244,13 +264,21 @@ download_models() {
     fi
     log "取得: $rel"
     mkdir -p "$(dirname "$path")"
-    curl -fL --retry 3 -C - -o "$path.partial" "$url"
-    if ! echo "$sha  $path.partial" | sha256sum -c --status; then
+    local partial="$path.$sha.partial" status=0
+    local curl_args=(-q --proto =https --proto-redir =https -fL --retry 3)
+    curl "${curl_args[@]}" -C - -o "$partial" "$url" || status=$?
+    if [[ "$status" == 33 ]]; then
+      rm -f "$partial"
+      curl "${curl_args[@]}" -o "$partial" "$url"
+    elif [[ "$status" != 0 ]]; then
+      return "$status"
+    fi
+    if ! echo "$sha  $partial" | sha256sum -c --status; then
       echo "SHA-256 が一致しません: $rel" >&2
-      rm -f "$path.partial"
+      rm -f "$partial"
       exit 1
     fi
-    mv "$path.partial" "$path"
+    mv "$partial" "$path"
   done
 }
 
@@ -264,6 +292,7 @@ fi
 if [ "$FINALIZE_ONLY" -eq 1 ]; then
   finalize_existing_engine whisper whisper-cli
   [ "$SKIP_NEMO" -eq 1 ] || finalize_existing_engine nemo nemo-speech
+  [ "$SKIP_NEMO" -eq 1 ] || finalize_existing_engine cohere lott-cohere
   log "補修完了（ビルド・モデル取得なし）"
   exit 0
 fi
@@ -279,6 +308,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
   build_deps
   build_whisper
   [ "$SKIP_NEMO" -eq 1 ] || build_nemo
+  [ "$SKIP_NEMO" -eq 1 ] || build_cohere
 fi
 [ "$SKIP_MODELS" -eq 0 ] && download_models
 

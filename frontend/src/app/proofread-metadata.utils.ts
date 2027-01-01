@@ -50,13 +50,19 @@ export interface ExportTranscriptionDatasetRow {
 
 export interface ExportTranscriptionPayload {
   audioFileName: string;
-  /** Older engine exports may include language metadata; only language is restored on import. */
-  settings?: {
-    language?: string;
-  };
+  settings?: DocumentTranscriptionSettings;
   speakerDataset: ExportSpeakerDatasetRow[];
   transcriptionDataset: ExportTranscriptionDatasetRow[];
   proofreadCompleted: boolean;
+}
+
+export interface DocumentTranscriptionSettings {
+  language?: string;
+  engine?: string;
+  model?: string;
+  modelRevision?: string;
+  quantization?: string;
+  audioPreprocess?: string;
 }
 
 export interface ExportTranscriptionSourceRow {
@@ -69,6 +75,7 @@ export interface ExportTranscriptionSourceRow {
 
 export interface BuildExportTranscriptionPayloadInput {
   audioFileName: string;
+  settings?: DocumentTranscriptionSettings;
   rows: ReadonlyArray<ExportTranscriptionSourceRow>;
   speakerDisplayNameByValue: Readonly<Record<string, string>>;
   proofreadMetadataBySegmentId: Readonly<Record<number, ExportProofreadMetadata>>;
@@ -127,6 +134,7 @@ export interface ImportedTranscriptionSegment {
 export interface ImportedTranscriptionState {
   text: string;
   language?: string;
+  settings?: DocumentTranscriptionSettings;
   segments: ImportedTranscriptionSegment[];
   editedTextBySegmentId: Record<number, string>;
   speakerBySegmentId: Record<number, string>;
@@ -317,6 +325,7 @@ export function buildExportTranscriptionPayloadValue(
 
   return {
     audioFileName: input.audioFileName,
+    ...(input.settings ? { settings: input.settings } : {}),
     speakerDataset,
     transcriptionDataset,
     proofreadCompleted: input.proofreadCompleted
@@ -378,11 +387,13 @@ export function buildImportedTranscriptionStateValue(
     if (key && !speakerAliasMap[key]) speakerAliasMap[key] = key;
   }
 
-  const language = normalizeImportedLanguageCodeValue(payload.settings?.language);
+  const settings = normalizeDocumentTranscriptionSettingsValue(payload.settings);
+  const language = settings?.language;
 
   return {
     text: segments.map((segment) => segment.text).join(' ').trim(),
     ...(language ? { language } : {}),
+    ...(settings ? { settings } : {}),
     segments,
     editedTextBySegmentId,
     speakerBySegmentId,
@@ -392,6 +403,21 @@ export function buildImportedTranscriptionStateValue(
     llmSegmentStatus,
     proofreadCompleted: payload.proofreadCompleted === true
   };
+}
+
+function normalizeDocumentTranscriptionSettingsValue(raw: unknown): DocumentTranscriptionSettings | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const source = raw as Record<string, unknown>;
+  const settings: DocumentTranscriptionSettings = {};
+  const language = normalizeImportedLanguageCodeValue(source['language']);
+  if (language) settings.language = language;
+  for (const key of ['engine', 'model', 'modelRevision', 'quantization', 'audioPreprocess'] as const) {
+    const value = source[key];
+    if (typeof value === 'string' && /^[a-z0-9_.-]{1,128}$/i.test(value)) {
+      settings[key] = value;
+    }
+  }
+  return Object.keys(settings).length ? settings : undefined;
 }
 
 /** Retain only compact ASCII language codes from imported result metadata. */
@@ -603,11 +629,7 @@ export function parseImportedTranscriptionJsonValue(
     return { ok: false, error: 'proofreadCompleted は真偽値である必要があります。' };
   }
 
-  const settingsRaw = obj['settings'];
-  const settingsObject = settingsRaw && typeof settingsRaw === 'object' && !Array.isArray(settingsRaw)
-    ? settingsRaw as Record<string, unknown>
-    : null;
-  const language = normalizeImportedLanguageCodeValue(settingsObject?.['language']);
+  const settings = normalizeDocumentTranscriptionSettingsValue(obj['settings']);
 
   const speakerDataset: ExportSpeakerDatasetRow[] = [];
   for (let i = 0; i < obj['speakerDataset'].length; i += 1) {
@@ -698,7 +720,7 @@ export function parseImportedTranscriptionJsonValue(
     ok: true,
     value: {
       audioFileName: obj['audioFileName'],
-      ...(language ? { settings: { language } } : {}),
+      ...(settings ? { settings } : {}),
       speakerDataset,
       transcriptionDataset,
       proofreadCompleted: obj['proofreadCompleted'] === true

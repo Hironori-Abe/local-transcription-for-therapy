@@ -36,17 +36,20 @@ test('setup is required only for the speech models of the Full edition', () => {
   const status = browserSetupStatus();
   const input = {
     editorOnlyBuild: false, tauriRuntime: true, setupChecked: true, status,
-    transcriptionTabVisible: true
+    transcriptionTabVisible: true, diarizationRequested: true
   };
   assert.equal(needsFullSetup(input), false);
   assert.equal(needsFullSetup({ ...input, editorOnlyBuild: true, status: null }), false);
   assert.equal(needsFullSetup({ ...input, tauriRuntime: false, status: null }), false);
   assert.equal(needsFullSetup({ ...input, setupChecked: false, status: null }), false);
   assert.equal(needsFullSetup({ ...input, status: null }), true);
-  assert.equal(needsFullSetup({ ...input, status: { ...status, whisperTurbo: false } }), true);
+  assert.equal(needsFullSetup({ ...input, status: { ...status, cohere2bQ8: false } }), true);
   assert.equal(needsFullSetup({ ...input, status: { ...status, diarization: false } }), true);
   assert.equal(needsFullSetup({
-    ...input, transcriptionTabVisible: false, status: { ...status, whisperTurbo: false, diarization: false }
+    ...input, diarizationRequested: false, status: { ...status, diarization: false }
+  }), false);
+  assert.equal(needsFullSetup({
+    ...input, transcriptionTabVisible: false, status: { ...status, cohere2bQ8: false, diarization: false }
   }), false);
 });
 
@@ -59,7 +62,7 @@ test('setup status projections provide success, unavailable, and browser default
     diarizationSetupVisible: true
   });
   assert.equal(unavailableSetupProjection().diarizationSetupVisible, true);
-  assert.deepEqual(browserSetupStatus(), { whisperTurbo: true, diarization: true, diarizationExpectedPath: '' });
+  assert.deepEqual(browserSetupStatus(), { cohere2bQ8: true, diarization: true, diarizationExpectedPath: '' });
   assert.deepEqual(browserVoiceInputPackStatus(), { installed: false });
 });
 

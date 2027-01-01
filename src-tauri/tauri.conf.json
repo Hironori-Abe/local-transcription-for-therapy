@@ -4,7 +4,7 @@
   "version": "0.9.10",
   "identifier": "net.gakkousya.lott",
   "build": {
-    "beforeDevCommand": "cmd /c echo Frontend is managed by scripts/run-dev.bat",
+    "beforeDevCommand": "npm run frontend:dev",
     "beforeBuildCommand": "npm.cmd --prefix frontend run build -- --configuration production",
     "devUrl": "http://127.0.0.1:4200",
     "frontendDist": "../frontend/dist/lott/browser"

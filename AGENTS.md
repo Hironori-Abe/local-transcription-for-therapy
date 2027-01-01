@@ -28,7 +28,8 @@
 
 - App shell: Tauri 2 (Rust)
 - Frontend: Angular 22 + Angular Material
-- ASR: whisper.cpp（ggml。Whisper large-v3-turbo + Silero VAD。Vulkan ビルドを同梱）
+- ASR: transcribe.cpp（Cohere Transcribe 2.0 2B Q8_0。Vulkan ビルドを同梱）
+- マイク入力: whisper.cpp（Whisper large-v3-turbo + Silero VAD）
 - Diarization: NeMo-Speech.cpp + Nemotron-3-Diarization（ggml。Vulkan ビルドを同梱）
 - GPU: NVIDIA / AMD / Intel を Vulkan で共通に扱う。Vulkan の GPU が無い場合は CPU で動かす
 - 校正: Rust のローカルルール（句読点付与）。LLM・llama.cpp・Gemma・Python は使わない・同梱しない
@@ -38,10 +39,9 @@ CUDA 版・AMD (ROCm) 版・CPU 版、Python サイドカー、faster-whisper、
 
 ## Runtime Defaults
 
-- language: `ja`（既定）。選択可能コードは `ja, en, zh, hi, te, bn, kn, ko, ar, de, es, fr, it, pt, ru, fa, id, tr, vi, th, ur, ta, mr, sw`。自動検出は行わない
-- ASR model: `turbo`（Whisper large-v3-turbo）
+- language: `ja`（既定）。選択可能コードは `ja, en, zh, ko, ar, de, el, es, fr, it, nl, pl, pt, vi`。自動検出は行わない
+- ASR model: `cohere_2b_q8`（Cohere Transcribe 2.0 2B Q8_0、逐語モード）
 - device: 自動。Vulkan の GPU があれば GPU、無ければ CPU（起動時に CPU 要件を確認し、GPU ドライバーの問題があれば案内する）
-- VAD（Silero）: 有効
 - word_timestamps: 話者交代位置での分割に使う（設計は `docs/ggml-speech-engine-design.md`）
 - diarization: UI既定 `ON`
 
@@ -104,12 +104,12 @@ scripts\run-dev-editor.bat   rem Editor 版
 
 補足:
 
-- エンジンの配置先（dev）は `python_sidecar/speech-engines/{whisper,nemo}/`、モデルは `python_sidecar/models/`。詳細は `docs/ggml-speech-engine-design.md`
+- エンジンの配置先（dev）は `python_sidecar/speech-engines/{whisper,cohere,nemo}/`、モデルは `python_sidecar/models/`。詳細は `docs/ggml-speech-engine-design.md`
 - 開発用 Angular dev server は `127.0.0.1` にだけ bind する
 - Full 版（identifier `net.gakkousya.lott`）と Editor 版（`net.gakkousya.lott-editor`）はフロントの `buildVariant`（`'vulkan'` = Full、`'editor'`）と Rust の `is_vulkan_build` / `is_editor_build`（identifier に `editor` を含むか）で見分ける。Cargo feature による切り替えは無い
-- 同梱物（Full）: `resources/speech-engines`（whisper.cpp / NeMo-Speech.cpp / Vulkan ローダー）、`resources/ffmpeg`、必要な VC++ ランタイム。**Python と llama-server は同梱しない**。暗号化保存・ルールベース校正・モデル取得は Rust
-- 初回セットアップは whisper.cpp モデル・VAD・Nemotron のみ（Rust で固定 revision・SHA-256 検証・中断再開。トークン不要）
-- 開発用の環境変数（デバッグビルドのみ有効）: `LOTT_DEV_CPU_STARTUP_SCENARIO`（`memory|avx2|threads|all|notice`。CPU 実行時の起動ダイアログの再現）、`LOTT_DEV_GPU_DRIVER_SCENARIO`（`missing|old`。GPU ドライバー案内の再現）
+- 同梱物（Full）: `resources/speech-engines`（transcribe.cpp / whisper.cpp / NeMo-Speech.cpp / Vulkan ローダー）、`resources/ffmpeg`、必要な VC++ ランタイム。**Python と llama-server は同梱しない**。暗号化保存・ルールベース校正・モデル取得は Rust
+- 初回セットアップは Cohere と Nemotron（Rust で固定 revision・SHA-256 検証・中断再開。トークン不要）。既存の Nemotron を再利用する。マイク入力パックは設定から任意に取得する
+- 開発用の環境変数（デバッグビルドのみ有効）: `LOTT_DEV_CPU_STARTUP_SCENARIO`（`memory|avx2|threads|all|notice`。CPU 要件不足と、要件充足時に通常起動することの確認）、`LOTT_DEV_GPU_DRIVER_SCENARIO`（`missing|old`。GPU ドライバー案内の再現）
 
 ## Setup and Run (Ubuntu / Linux)
 
@@ -124,7 +124,7 @@ bash scripts/run-dev-editor.sh         # Editor 版（127.0.0.1:4203）
 ```
 
 - `setup-dev.sh` のオプション: `-y --skip-apt --skip-rust --only-rust --skip-engines --skip-models --editor`。システムパッケージ（Tauri / WebKitGTK / GStreamer / Vulkan ヘッダー・`glslc` / ビルドツール）、npm、Rustup、ggml 音声エンジンとモデル、LGPL ffmpeg（Full のみ）を用意する。`python3` は ffmpeg 取得スクリプトを動かすためだけに使い、venv / pip は使わない
-- 音声エンジンは `scripts/setup-ggml-speech-linux.sh`（`--backend vulkan|cpu`、`--engines-dir`、`--skip-nemo`、`--skip-models`）が固定 commit から Vulkan でビルドし、dev は `python_sidecar/speech-engines/{whisper,nemo}/`、モデルは `python_sidecar/models/` に置く。詳細は `docs/ggml-speech-engine-design.md`
+- 音声エンジンは `scripts/setup-ggml-speech-linux.sh`（`--backend vulkan|cpu`、`--engines-dir`、`--skip-nemo`、`--skip-models`）が固定 commit から Vulkan でビルドし、dev は `python_sidecar/speech-engines/{whisper,cohere,nemo}/`、モデルは `python_sidecar/models/` に置く。詳細は `docs/ggml-speech-engine-design.md`
 - 配布ビルド: `bash scripts/build-appimage-docker.sh`（引数なし = Full、`--editor` = Editor、`--vulkan` は Full の旧称）。Ubuntu 24.04 の Docker イメージ（`scripts/Dockerfile.appimage-ubuntu24`）内で `scripts/setup-build-tools-linux.sh` を実行し、規約名の成果物 `LoTT-vX.Y.Z-linux-x64-{vulkan|editor}.{AppImage,deb}` を `dist/v{version}/` へ集約する。詳細は `docs/release-build-linux.md`
 - Linux の環境ファイル・venv は無い。バックエンド別の `setup-dev-*.sh` / `run-dev-*.sh` 入口も存在しない（旧 CUDA / AMD / CPU 版とともに廃止）
 
@@ -132,7 +132,7 @@ bash scripts/run-dev-editor.sh         # Editor 版（127.0.0.1:4203）
 
 - **GPU ドライバー（ICD）は AppImage / deb に同梱しない**。ホストのものを使う。Vulkan ローダー（`libvulkan.so.1`）もホストのものを優先し、無い PC 向けのフォールバックとして Ubuntu 24.04 の `libvulkan1` の実体を `resources/speech-engines/vulkan-loader/libvulkan.so.1`（+ `LICENSE-Vulkan-Loader.txt` / `BUILD_INFO.txt`）へ同梱する（`setup-build-tools-linux.sh`。Full / Editor 共通）。**エンジンの隣や `usr/lib` には置かない**（`RUNPATH=$ORIGIN` でホストの新しいローダーを隠すため）。アプリは起動時（`ensure_bundled_vulkan_loader_on_path`）に `dlopen("libvulkan.so.1")` でホストのローダーを確認し、無い場合だけこのディレクトリを `LD_LIBRARY_PATH` の先頭へ足す。AppImage では `apply_host_command_env` が AppDir 配下を落とすため、このディレクトリだけ `BUNDLED_VULKAN_LOADER_DIR` に登録して除外する。`setup-build-tools-linux.sh` は AppDir に `libvulkan*` / `vulkan/icd.d/*` が上記の1ファイル以外に無いこと（ICD は0件）を検査し、違反や欠落があればビルドを落とす
 - deb は `libvulkan1` に依存する（`tauri.linux.override.json`）。AppImage はホストにローダーが無くても同梱フォールバックで CPU 実行できる。GPU を使うにはホストの ICD（Mesa / NVIDIA ドライバー）が必要で、ICD が無い、または GPU が見えない場合は CPU で処理する。それでもエンジンが起動に失敗した場合のエラー文言は、原因と次の行動（`libvulkan1` などの導入）を示す
-- エンジンの実行ファイルは `RUNPATH=$ORIGIN`（patchelf）で隣の ggml ライブラリを読む。OpenMP ランタイム `libgomp` は実行ファイルの隣へ同梱する（Windows の VC++ ランタイムと同じ考え方。libgomp が無い最小構成のホスト対策。GPL-3.0-or-later WITH GCC-exception-3.1 のため `NOTICE` / `THIRD_PARTY_LICENSES.md` に記載）。`whisper-cli` / `nemo-speech` の存在と、Editor に `nemo` が無いことはビルド時に検査する
+- エンジンの実行ファイルは `RUNPATH=$ORIGIN`（patchelf）で隣の ggml ライブラリを読む。OpenMP ランタイム `libgomp` は実行ファイルの隣へ同梱する（Windows の VC++ ランタイムと同じ考え方。libgomp が無い最小構成のホスト対策。GPL-3.0-or-later WITH GCC-exception-3.1 のため `NOTICE` / `THIRD_PARTY_LICENSES.md` に記載）。Full に `lott-cohere` / `whisper-cli` / `nemo-speech` があることと、Editor が使うエンジン構成はビルド時に検査する
 - エンジンは `run_ggml_engine_process` から `apply_host_command_env` を通して起動し、AppImage の `LD_LIBRARY_PATH` などを持ち込まない
 - Linux でも CPU 起動確認（RAM は `/proc/meminfo`、AVX2、論理スレッド数）は動く。GPU ドライバー案内（`gpu_driver.rs`）は Windows のみで、Linux では表示しない
 
@@ -151,8 +151,8 @@ bash scripts/run-dev-editor.sh         # Editor 版（127.0.0.1:4203）
 ## Audio Decode / FFmpeg License Policy
 
 - Apache-2.0 配布方針のため、GPL 構成の ffmpeg・PyAV・`imageio-ffmpeg` を配布物に含めない
-- 音声デコードは同梱または PATH 上の **LGPL 構成 ffmpeg CLI** で行い、16kHz mono WAV を一時ディレクトリへ作って whisper.cpp / NeMo-Speech.cpp へ渡す（`decode_audio_to_private_wav`）。`FFMPEG_BIN` 環境変数で上書きできる
-- 文字起こしタブの「音声調整」は、文字起こし（whisper.cpp）用の WAV を作るときだけ ffmpeg の `-af` を付ける（`audio_preprocess_filter`。low_noise=`highpass=f=80`、strong_noise=＋`afftdn=nr=12:nf=-40`、volume_boost=＋`dynaudnorm=f=250:g=15`、general_improvement=全部）。話者分離には元の音声を渡す。既定 none では従来と同一のコマンド。結果 JSON の settings に `audioPreprocess` を記録する
+- 音声デコードは同梱または PATH 上の **LGPL 構成 ffmpeg CLI** で行い、16kHz mono WAV を一時ディレクトリへ作って transcribe.cpp / NeMo-Speech.cpp へ渡す（`decode_audio_to_private_wav`）。`FFMPEG_BIN` 環境変数で上書きできる
+- 文字起こしタブの「音声調整」は、文字起こし（transcribe.cpp）用の WAV を作るときだけ ffmpeg の `-af` を付ける（`audio_preprocess_filter`。low_noise=`highpass=f=80`、strong_noise=＋`afftdn=nr=12:nf=-40`、volume_boost=＋`dynaudnorm=f=250:g=15`、general_improvement=全部）。話者分離には元の音声を渡す。既定 none では従来と同一のコマンド。結果 JSON の settings に `audioPreprocess` を記録する
 - 同梱 ffmpeg は `--enable-gpl`、`--enable-nonfree`、`--enable-libx264`、`--enable-libx265`、`--enable-libxvid`、`--enable-libfdk-aac` を含まないこと
 - BtbN `lgpl` build は `--enable-version3` を含むため LGPLv3 として扱い、`LICENSE.txt` / `FFMPEG_BUILD_INFO.txt` / ソース入手手段を配布物に含める
 - 配布用 Tauri resources には `../LICENSE` / `../NOTICE` / `../THIRD_PARTY_LICENSES.md` / `../licenses` も含める。設定を変更する場合はこれらを落とさない
@@ -165,7 +165,7 @@ bash scripts/run-dev-editor.sh         # Editor 版（127.0.0.1:4203）
 - ファイル名に作成プロセスの PID を入れる（`private_temp_owner_pid`）。処理後に削除し、アプリ終了時に自プロセスのファイル（再生用キャッシュを含む）を削除する（`cleanup_own_private_temp_files`）。クラッシュ・強制終了のあとは、次回起動時に `cleanup_stale_private_temp_files` が、持ち主のプロセスが終了しているファイルを経過時間に関係なく削除する（持ち主を判別できない旧形式と、24時間以上経過したもの〔`PRIVATE_TEMP_MAX_AGE`〕も削除）。同じ関数が、旧版が OS の一時フォルダへ残した会話データ（`lott_llm_segments_*` など）も経過時間に関係なく削除する
 - Windows のアンインストール時（NSIS フック）は、「アプリデータを削除」のチェックに関係なく一時領域を削除する
 - パスワード付き保存（DOCX / XLSX / JSON / SRT）は、暗号化前の内容をディスクへ書かない。メモリ上で作成・暗号化し（`write_encrypted_ooxml` / `write_aes_zip_bytes`）、保存先と同じフォルダへ乱数名の暗号文の一時ファイルを作って完成後に置き換える（失敗しても既存のファイルを壊さない）。同期フォルダへ平文を漏らさないための要件なので、保存先へ平文を書く実装を戻さない。OOXML の AES-256 の鍵は32バイトすべてを乱数にする
-- クラッシュ時のダンプ送信を抑止する（`configure_crash_dump_protection`）。Windows ではアプリと子プロセスのエラー報告ダイアログ・Windows エラー報告を抑止し、`whisper-cli.exe` / `nemo-speech.exe` / `lott.exe` を Windows エラー報告の除外一覧（利用者ごと）へ登録する。本体には `WER_FAULT_REPORTING_FLAG_NOHEAP` も設定する。Linux（CachyOS・Ubuntu）は `RLIMIT_CORE=0` だけに依存せず、`linux_crash_protection` が本体の `PR_SET_DUMPABLE=0` と、fork / exec 後も残る `coredump_filter=0`（子のメモリ領域除外）を併用する。設定は UI・GPU 列挙・会話データ処理より先に行い、失敗時は起動を中止する。Linux 子プロセスのレジスタ・プロセス情報や、管理者が設定する Windows LocalDumps までは禁止できない。OS の sysctl / 収集サービス / 全体ポリシーを変更しない。詳細は `docs/crash-dump-protection.md`
+- クラッシュ時のダンプ送信を抑止する（`configure_crash_dump_protection`）。Windows ではアプリと子プロセスのエラー報告ダイアログ・Windows エラー報告を抑止し、`lott-cohere.exe` / `whisper-cli.exe` / `nemo-speech.exe` / `lott.exe` を Windows エラー報告の除外一覧（利用者ごと）へ登録する。本体には `WER_FAULT_REPORTING_FLAG_NOHEAP` も設定する。Linux（CachyOS・Ubuntu）は `RLIMIT_CORE=0` だけに依存せず、`linux_crash_protection` が本体の `PR_SET_DUMPABLE=0` と、fork / exec 後も残る `coredump_filter=0`（子のメモリ領域除外）を併用する。設定は UI・GPU 列挙・会話データ処理より先に行い、失敗時は起動を中止する。Linux 子プロセスのレジスタ・プロセス情報や、管理者が設定する Windows LocalDumps までは禁止できない。OS の sysctl / 収集サービス / 全体ポリシーを変更しない。詳細は `docs/crash-dump-protection.md`
 - 画面の CSP（`tauri.conf.json`）の `connect-src` に `http://127.0.0.1:*` / `http://localhost:*` などの HTTP 接続を足さない（LLM 連携の削除に伴い外した）。`media-src` は音声再生用のローカルサーバー（`http://127.0.0.1:*`）だけに許可する
 - エラー文の「コピー」では、エラー文中のファイルの場所を `<パス>` に置き換える（フォルダ名・ファイル名にクライアント名が入りうるため）
 
@@ -213,7 +213,7 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 ## Proofreading Policy
 
 - 校正はルールベースで、Tauri/Rust 側で完結する。LLM による校正・全体校正は無い
-- 句読点付与は LLM を使わずルールだけで行う（文字起こし直後・話者分離のやり直し後とも `runProofread(..., 'punct')`）。日本語ではカウンセリング会話のフィラー・相づちを残すため、whisper.cpp に日本語の句読点入り例文（`ggml_speech::FILLER_PROMPT`）を毎回渡し、Whisper がその書き方をまねて句読点を付ける（実測で99%以上の行が句読点で終わる）。他言語には日本語例文を渡さず、日本語の句読点補正・記号幅変換を適用しない。日本語のルールがするのは、日本語の直後の半角「?」「!」の全角化（`normalize_ja_symbol_width`）と、句読点で終わらない行の末尾の補完だけ。「まあ」「ので」などの後に読点を足す規則（`force_comma_after`）は、句読点を含む行には適用しない
+- 句読点付与は LLM を使わずルールだけで行う（文字起こし直後・話者分離のやり直し後とも `runProofread(..., 'punct')`）。ファイル文字起こしには Cohere の逐語モードを使う。日本語の句読点補正と記号幅変換は日本語の文書に適用する。日本語のルールがするのは、日本語の直後の半角「?」「!」の全角化（`normalize_ja_symbol_width`）と、句読点で終わらない行の末尾の補完だけ。「まあ」「ので」などの後に読点を足す規則（`force_comma_after`）は、句読点を含む行には適用しない
 - ルールベース校正定義: `src-tauri/resources/proofread/punctuation_rules/`
 - 校正・推論のために会話データを PC 外へ送る経路を作らない。将来ローカル推論を再導入する場合も、loopback限定バリデーションを必須とする（Non-Negotiable Constraints 参照）
 
@@ -227,9 +227,9 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 
 編集画面の各行の編集欄右側（matSuffix）にあるマイクボタンで最大15秒録音し、編集欄へ挿入する候補を作る。Full 版・Editor 版とも whisper.cpp を使い、Gemma / llama-server / mmproj は使わない。
 
-- 実装: `generate_whisper_voice_input_candidates_blocking`（`src-tauri/src/lib.rs`）。モデルは `VOICE_INPUT_WHISPER_MODEL = turbo`（文字起こしの既定と同じ）
+- 実装: `generate_whisper_voice_input_candidates_blocking`（`src-tauri/src/lib.rs`）。モデルは `VOICE_INPUT_WHISPER_MODEL = turbo`
 - 選択中の言語で1回だけ実行し、候補は**1件**。日本語のみフィラー例文（`FILLER_PROMPT`）を付ける。他言語へ日本語例文や前後行の文脈を渡さない（話していない語が紛れ込むおそれがあるため）
-- **Full 版**: セットアップ済みの文字起こし用 whisper.cpp を使う。GPU（Vulkan）が選べれば GPU、無ければ `-ng` で CPU 実行する。文字起こしモデルが未準備ならセットアップ完了を案内する。追加パックは不要
+- **Full 版**: マイク入力用の whisper.cpp を使う。GPU（Vulkan）が選べれば GPU、無ければ `-ng` で CPU 実行する。Whisper と Silero VAD は設定から任意に取得する。認識言語はファイル文字起こしと独立して選べる
 - **Editor 版**: 同じ whisper.cpp の Vulkan ビルドを `-ng` 付きで常に CPU 実行し、GPU 列挙や Vulkan ドライバーに依存しない。開発版では `python_sidecar/speech-engines/whisper/`、Windows リリース版では同梱 `resources/speech-engines/whisper/` を使う。設定タブの「音声入力パック」は Whisper large-v3-turbo と Silero VAD（約1.6GB）のみを固定 revision・SHA-256検証・中断再開で取得し、モデルは `app_local_data_dir()/models/` に置く。Editor 版に NeMo・Python・llama-server・ffmpeg は同梱しない
 - 音声入力は `WHISPER_VOICE_INPUT_ACTIVE` で同時実行を1つに制限する
 
@@ -239,14 +239,14 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 
 - Full 版の対象: 旧 pyannote モデル、旧 Gemma 4 E4B / 12B（`gemma-4-12b-it` ディレクトリ全体を含む）、faster-whisper の HF キャッシュ、旧 `resources/python312`・`resources/llama-server`・`resources/llama-server-vulkan`、旧 pip 作業キャッシュ、`proofread-model-tier.txt`、`python312-site-packages`、`llm-engine` / `lemonade` キャッシュ
 - Editor 版の対象: 旧 E4B 本体・MTP・mmproj、`llm-engine` 内の CPU llama.cpp と `downloads`、旧 `lemonade` キャッシュ、旧ダウンロード版 ffmpeg
-- whisper.cpp / Nemotron / Silero VAD のモデルは削除対象にしない。開発ビルドには一覧を表示しない
+- Cohere / Whisper / Nemotron / Silero VAD のモデルは削除対象にしない。開発ビルドには一覧を表示しない
 - 削除はサーバー側（Rust）で対象を決め直し、画面から渡されたパスは使わない（任意のフォルダを消せる経路を作らない）
 - NSIS のバックグラウンド更新（`/UPDATE`）は旧版アンインストールを省略するため、削除済み資源が残る場合がある
 
 ## GPU の選択と CPU 要件
 
-- 複数 GPU の機種では、iGPU 以外を優先し、その中で VRAM が最大の GPU を自動選択する。設定タブでユーザーが選べる形式を残す（`src-tauri/src/gpu_select.rs`。Vulkan の並び = `GGML_VK_VISIBLE_DEVICES` の番号を whisper.cpp / NeMo-Speech.cpp に渡し、設定は GPU の UUID で保存する）
-- Vulkan の GPU が無い場合は CPU で動かす。この場合だけ起動時（`cpu_startup_check`）に最低要件を確認する: RAM 16GB以上（`CPU_MINIMUM_MEMORY_BYTES`）、AVX2、論理スレッド8以上（`CPU_MINIMUM_LOGICAL_THREADS`）。満たさなければ不足項目を示して終了し、満たす場合も CPU 処理と処理時間（音声時間の約1.5〜2.5倍）の注意を毎回表示する
+- 複数 GPU の機種では、iGPU 以外を優先し、その中で VRAM が最大の GPU を自動選択する。設定タブの選択は GPU の UUID で保存する（`src-tauri/src/gpu_select.rs`）。Cohere の子プロセスは UUID を使って照合する。whisper.cpp と NeMo-Speech.cpp には Vulkan 列挙順に対応する `GGML_VK_VISIBLE_DEVICES` を渡す
+- Vulkan の GPU が無い場合は CPU で動かす。この場合だけ起動時（`cpu_startup_check`）に最低要件を確認する: RAM 16GB以上（`CPU_MINIMUM_MEMORY_BYTES`）、AVX2、論理スレッド8以上（`CPU_MINIMUM_LOGICAL_THREADS`）。満たさなければ不足項目を示して終了する。処理装置は通常画面に表示する
 - CPU 処理は利用者に必ず分かるようにする。文字起こし画面に「処理装置: GPU（名前）/ CPU（理由）」を常時表示し、処理中は状況表示に「（CPUで処理中）」を添え、話者分離が GPU 失敗で CPU に切り替わったときは結果画面に案内する（結果の `diarization.gpuFallback`）。開発ビルドでは `LOTT_DEV_FORCE_CPU=1`（`scripts/run-dev.bat --cpu` / `run-dev.sh --cpu`）で GPU を無いものとして扱い（`gpu_select::dev_force_cpu`。リリースビルドでは無視）、画面に「開発オプション: CPU強制」を表示する
 - GPU ドライバー案内（`src-tauri/src/gpu_driver.rs`）: Windows で NVIDIA / AMD / Intel の表示装置があるのにドライバーの問題（問題コード・Microsoft 基本ディスプレイ アダプター）がある、または Vulkan の GPU が見つからない場合に、ドライバーの導入・更新を案内する（起動ダイアログとバナー）。仮想マシンの表示装置は対象外
 - GPU ドライバーが無く System32 に `vulkan-1.dll` が無い PC でも CPU 実行できるよう、同梱の Vulkan ローダー（`resources/speech-engines/vulkan-loader`）を PATH 経由で使う（`ensure_bundled_vulkan_loader_on_path`）。エンジン exe の隣には置かない（新しいシステム側ローダーを隠さないため）
@@ -255,7 +255,7 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 
 できるだけ触れないところ:
 
-- 文字起こし・話者分離の実行部分（Rust）: `execute_ggml_transcription` / `execute_ggml_diarization` / `run_ggml_engine_process` / `decode_audio_to_private_wav`（`src-tauri/src/lib.rs`）と `src-tauri/src/ggml_speech.rs`。whisper.cpp の引数（探索幅・VAD・フィラー例文）や NeMo の呼び出しは実測に基づく（`docs/ggml-speech-engine-design.md`）
+- 文字起こし・話者分離の実行部分（Rust）: `execute_ggml_transcription` / `execute_ggml_diarization` / `run_ggml_engine_process` / `decode_audio_to_private_wav`（`src-tauri/src/lib.rs`）と `src-tauri/src/ggml_speech.rs`。Cohere の子プロセスと NeMo の結果を、既存の編集用セグメントと話者割り当てへ接続する（`docs/ggml-speech-engine-design.md`）
 - LGPL 構成の ffmpeg CLI 経路・`FFMPEG_BIN` 注入。Apache-2.0 配布の前提なので、GPL ffmpeg・PyAV・imageio-ffmpeg を戻さない
 - 話者分離の Nemotron 配置ポリシー、話者表示初期値
 - 保存形式（JSON / DOCX / XLSX）と出力表カラム
@@ -280,11 +280,11 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 **現行方針（2026-09-29）: 配布は Full 版と Editor 版の2つ。ビルド済みの配布は Windows（NSIS）。Linux（deb + AppImage）は利用者自身のビルドを前提とし、ビルド済みの添付は任意（README・リリースノートでもこの前提で案内する）。Linux は Docker 経路でのビルドと AppImage の起動を WSL2 で確認済み。実機での GPU 実行は未検証。** 音声エンジンは Vulkan（NVIDIA / AMD / Intel 共通）で動かし、GPU が無い PC では CPU で動かす。LLM・Python は含めない。CUDA 版・AMD (ROCm) 版・CPU 版は削除した。
 
 1. Full version（**主配布**。旧称「Vulkan 版」）
-   - identifier `net.gakkousya.lott`。文字起こし（whisper.cpp）・話者分離（NeMo-Speech.cpp + Nemotron-3-Diarization）・ルールベース句読点付与・音声入力を含む
+   - identifier `net.gakkousya.lott`。文字起こし（transcribe.cpp）・話者分離（NeMo-Speech.cpp + Nemotron-3-Diarization）・ルールベース句読点付与・音声入力を含む
    - NSIS インストーラー配布（`scripts/setup-build-tools.bat`。`--vulkan` は旧名として受け付ける）
-   - 同梱: `resources/speech-engines`（whisper.cpp / NeMo-Speech.cpp の Vulkan ビルドと Vulkan ローダー）、`resources/ffmpeg`（LGPL）、VC++ ランタイム、ルールベース校正定義
+   - 同梱: `resources/speech-engines`（transcribe.cpp / whisper.cpp / NeMo-Speech.cpp の Vulkan ビルドと Vulkan ローダー）、`resources/ffmpeg`（LGPL）、VC++ ランタイム、ルールベース校正定義
    - 配布ファイル名のトークンは `vulkan`（`LoTT-vX.Y.Z-windows-x64-vulkan-setup.exe`）
-   - Linux: deb + AppImage（`scripts/build-appimage-docker.sh`。`LoTT-vX.Y.Z-linux-x64-vulkan.{AppImage,deb}`）。同梱物は whisper.cpp / NeMo-Speech.cpp（Vulkan）と LGPL ffmpeg。Vulkan ローダーはホストに無い場合だけ使うフォールバックとして専用ディレクトリに同梱し、ICD は同梱せずホストのものを使う
+   - Linux: deb + AppImage（`scripts/build-appimage-docker.sh`。`LoTT-vX.Y.Z-linux-x64-vulkan.{AppImage,deb}`）。同梱物は transcribe.cpp / whisper.cpp / NeMo-Speech.cpp（Vulkan）と LGPL ffmpeg。Vulkan ローダーはホストに無い場合だけ使うフォールバックとして専用ディレクトリに同梱し、ICD は同梱せずホストのものを使う
 2. Editor version
    - identifier `net.gakkousya.lott-editor`。JSONの校正・編集向けの軽量構成。文字起こしタブは無い。マイク音声入力は whisper.cpp を常にCPU実行
    - Windowsリリースには `resources/speech-engines/whisper/` のみを同梱する（NeMo・ffmpegは含めない）。WhisperモデルとSilero VAD（約1.6GB）は設定タブから取得する

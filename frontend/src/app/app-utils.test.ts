@@ -297,11 +297,6 @@ test('time field stepping preserves bounds and prevents start/end crossover', ()
 test('voice-input tooltip preserves condition priority', () => {
   assert.equal(editorVoiceInputUnavailableTooltipValue(false), '音声入力パックの状態を確認中です...');
   assert.match(editorVoiceInputUnavailableTooltipValue(true), /モデルをダウンロード/);
-  assert.equal(
-    editorVoiceInputUnavailableTooltipValue(true, true),
-    '音声入力には文字起こし用のモデル（whisper.cpp）が必要です。設定画面のセットアップを完了してください'
-  );
-  assert.match(editorVoiceInputUnavailableTooltipValue(false, true), /whisper\.cpp.*確認中/);
   assert.equal(voiceInputButtonTooltipValue(false, '利用不可', true), '利用不可');
   assert.equal(voiceInputButtonTooltipValue(true, '利用不可', true), '録音を停止');
   assert.equal(voiceInputButtonTooltipValue(true, '利用不可', false), '音声入力');
@@ -416,7 +411,7 @@ test('active GPU name follows the saved selection, then auto, then the fallback 
 test('diarization GPU fallback notice appears only when flagged', () => {
   assert.equal(diarizationGpuFallbackNoticeValue({ diarization: null }), null);
   assert.equal(diarizationGpuFallbackNoticeValue({ diarization: { gpuFallback: false } }), null);
-  assert.match(diarizationGpuFallbackNoticeValue({ diarization: { gpuFallback: true } }) ?? '', /CPUで処理/);
+  assert.equal(diarizationGpuFallbackNoticeValue({ diarization: { gpuFallback: true } }), 'GPUで話者分離に失敗したため、話者分離はCPUで完了しました。');
 });
 
 test('runtime estimate helpers preserve minute rounding', () => {
@@ -429,7 +424,7 @@ test('runtime estimate helpers preserve minute rounding', () => {
   assert.equal(secondsToEstimatedMinutesValue(60.1), 2);
 });
 
-test('whisper.cpp estimate samples are kept apart from faster-whisper compute types', () => {
+test('Cohere timing samples have a separate profile from legacy compute types', () => {
   const samples = [
     { audioSeconds: 600, elapsedSeconds: 90, diarization: true, device: 'cuda', computeType: 'float16', createdAt: 1 },
     { audioSeconds: 600, elapsedSeconds: 31, diarization: true, device: 'cuda', computeType: GGML_ESTIMATE_PROFILE, createdAt: 2 }
@@ -782,11 +777,11 @@ test('proofread numeric settings use documented defaults and limits', () => {
 });
 
 test('saved selection settings normalize invalid values safely', () => {
-  const languageOptions = [{ value: 'ja' }, { value: 'en' }, { value: 'ko' }];
   assert.equal(normalizeThemeModeValue('dark'), 'dark');
   assert.equal(normalizeThemeModeValue('unknown'), 'system');
-  assert.equal(normalizeTranscriptionLanguageValue(' EN ', languageOptions), 'en');
-  assert.equal(normalizeTranscriptionLanguageValue('fr', languageOptions), 'ja');
+  assert.equal(normalizeTranscriptionLanguageValue(' EN '), 'en');
+  assert.equal(normalizeTranscriptionLanguageValue('  Sw '), 'sw');
+  assert.equal(normalizeTranscriptionLanguageValue('  '), '');
   assert.equal(normalizeTranscriptionDeviceValue('cpu'), 'cpu');
   assert.equal(normalizeTranscriptionDeviceValue('unknown'), 'cuda');
 });
@@ -828,7 +823,6 @@ test('audio preprocess preset settings validate, round-trip and migrate legacy f
   assert.equal(audioPreprocessPresetFromLegacyFlags({ noiseReduction: true }), 'none');
 
   const resolved = resolveGeneralAppSettingsValue(kept, {
-    transcriptionLanguageOptions: [{ value: 'ja' }],
     playbackRateOptions: [1]
   });
   assert.equal(resolved.audioPreprocess, 'strong_noise');

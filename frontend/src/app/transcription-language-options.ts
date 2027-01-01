@@ -5,11 +5,11 @@ export interface TranscriptionLanguageOption {
 }
 
 /**
- * Languages exposed by the current Whisper ASR workflow. A false
+ * Languages for the Whisper microphone workflow and labels for older settings. A false
  * `diarizationSupported` value marks language coverage that LoTT has not
  * verified; it only affects the option label and never gates diarization.
  */
-export const TRANSCRIPTION_LANGUAGE_OPTIONS: ReadonlyArray<TranscriptionLanguageOption> = [
+const WHISPER_LANGUAGE_CATALOG: ReadonlyArray<TranscriptionLanguageOption> = [
   { value: 'ja', label: '日本語', diarizationSupported: true },
   { value: 'en', label: '英語', diarizationSupported: true },
   { value: 'zh', label: '中国語', diarizationSupported: true },
@@ -35,3 +35,21 @@ export const TRANSCRIPTION_LANGUAGE_OPTIONS: ReadonlyArray<TranscriptionLanguage
   { value: 'mr', label: 'マラーティー語（話者分離非対応）', diarizationSupported: false },
   { value: 'sw', label: 'スワヒリ語（話者分離非対応）', diarizationSupported: false }
 ];
+
+const COHERE_LANGUAGE_CODES = new Set(['ar', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh']);
+
+export const TRANSCRIPTION_LANGUAGE_OPTIONS: ReadonlyArray<TranscriptionLanguageOption> = [
+  ...WHISPER_LANGUAGE_CATALOG.filter(({ value }) => COHERE_LANGUAGE_CODES.has(value))
+    .map((option) => option.value === 'zh' ? { ...option, label: '中国語（普通話）' } : option),
+  { value: 'el', label: 'ギリシャ語（話者分離非対応）', diarizationSupported: false },
+  { value: 'nl', label: 'オランダ語（話者分離非対応）', diarizationSupported: false },
+  { value: 'pl', label: 'ポーランド語（話者分離非対応）', diarizationSupported: false }
+];
+
+export const VOICE_INPUT_LANGUAGE_OPTIONS = WHISPER_LANGUAGE_CATALOG.map(({ value, label }) => ({
+  value, label: label.replace('（話者分離非対応）', '')
+}));
+
+export function isSupportedTranscriptionLanguage(code: string): boolean {
+  return COHERE_LANGUAGE_CODES.has(code);
+}

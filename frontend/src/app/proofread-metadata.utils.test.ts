@@ -491,7 +491,7 @@ test('parseImportedTranscriptionJsonValue preserves optional field defaults', ()
 test('imported language metadata reaches proofreading without being limited by current ASR choices', () => {
   const parsed = parseImportedTranscriptionJsonValue(JSON.stringify({
     audioFileName: 'english-session.wav',
-    settings: { language: ' FR ' },
+    settings: { language: ' RU ', model: 'turbo' },
     speakerDataset: [],
     transcriptionDataset: [{ startTime: 0, endTime: 1, speakerValue: '', content: 'bonjour' }]
   }));
@@ -500,8 +500,9 @@ test('imported language metadata reaches proofreading without being limited by c
   if (!parsed.ok) return;
 
   const imported = buildImportedTranscriptionStateValue(parsed.value);
-  assert.equal(imported.language, 'fr');
-  assert.equal(resolveProofreadLanguageValue(imported.language, 'ja'), 'fr');
+  assert.deepEqual(imported.settings, { language: 'ru', model: 'turbo' });
+  assert.equal(imported.language, 'ru');
+  assert.equal(resolveProofreadLanguageValue(imported.language, 'ja'), 'ru');
   assert.equal(resolveProofreadLanguageValue(undefined, 'YUE'), 'yue');
   assert.equal(resolveProofreadLanguageValue(undefined, undefined), 'ja');
   assert.equal(normalizeImportedLanguageCodeValue('  KNN  '), 'knn');

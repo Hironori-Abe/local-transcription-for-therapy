@@ -80,6 +80,7 @@ $VcpkgCommit = '9e593bb18ea69cc5095e012465dcd675a822ed0d' # 2026.07.29
 
 # 配置先相対パス | URL | SHA-256
 $Models = @(
+    'cohere-transcribe-2.0\cohere-transcribe-2.0-Q8_0.gguf|https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf|5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca'
     'whisper-ggml\ggml-large-v3-turbo.bin|https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin|1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69'
     'whisper-ggml\ggml-silero-v6.2.0.bin|https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin|2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987'
     'nemotron-3-diarization\Nemotron-3-Diarization.q8_0.gguf|https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/f667ed73aee57d40cc39428eb768b4fd87a0a29e/Nemotron-3-Diarization.q8_0.gguf|08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1'
@@ -322,10 +323,34 @@ function Build-Nemo {
     }
 }
 
+function Build-Cohere {
+    $commit = 'fcdf11ce393741db1bf7a84c9d3b6d74c6684866'
+    $src = Sync-Checkout 'transcribe.cpp' 'https://github.com/handy-computer/transcribe.cpp.git' $commit
+    $build = Join-Path $Work "build\cohere-$Backend"
+    $log = Join-Path $Logs "cohere-$Backend.log"
+    $vulkan = if ($Backend -eq 'vulkan') { 'ON' } else { 'OFF' }
+    Invoke-Native $log git @('-C', $src, 'submodule', 'update', '--init', '--recursive')
+    $cmakeArgs = @('-S', (Join-Path $PSScriptRoot 'cohere-runner'), '-B', $build,
+        '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', "-DLOTT_TRANSCRIBE_SOURCE=$src",
+        "-DTRANSCRIBE_VULKAN=$vulkan", '-DGGML_NATIVE=OFF')
+    if ($vulkan -eq 'ON') {
+        $cmakeArgs += "-DSPIRV-Headers_DIR=$env:VULKAN_SDK\Lib\cmake\SPIRV-Headers"
+    }
+    Invoke-CmakeConfigure $log $cmakeArgs
+    Invoke-Native $log cmake @('--build', $build, '-j', $Jobs, '--target', 'lott-cohere')
+    Publish-Engine 'cohere' {
+        param($dir)
+        Copy-Item (Join-Path $build 'bin\lott-cohere.exe') (Join-Path $dir 'bin')
+        Copy-Item (Join-Path $src 'LICENSE') (Join-Path $dir 'LICENSE-transcribe.cpp.txt')
+        Set-Content -LiteralPath (Join-Path $dir 'BUILD_INFO.txt') -Encoding ascii `
+            -Value "transcribe.cpp $commit`nbackend $($Backend -replace '^cuda$', 'cpu')"
+    }
+}
+
 function Get-Models {
     foreach ($entry in $Models) {
         $rel, $url, $sha = $entry -split '\|'
-        if ($SkipNemo -and $rel.StartsWith('nemotron-')) { continue }
+        if ($SkipNemo -and ($rel.StartsWith('nemotron-') -or $rel.StartsWith('cohere-'))) { continue }
         $path = Join-Path $ModelsDir $rel
         if ((Test-Path $path) -and ((Get-FileHash -Algorithm SHA256 $path).Hash -eq $sha.ToUpper())) {
             Log "取得済み: $rel"
@@ -333,8 +358,13 @@ function Get-Models {
         }
         Log "取得: $rel"
         New-Item -ItemType Directory -Force (Split-Path -Parent $path) | Out-Null
-        $partial = "$path.partial"
-        & curl.exe -fL --retry 3 -o $partial $url
+        $partial = "$path.$sha.partial"
+        $downloadArgs = @('-q', '--proto', '=https', '--proto-redir', '=https', '-fL', '--retry', '3')
+        & curl.exe @downloadArgs -C - -o $partial $url
+        if ($LASTEXITCODE -eq 33) {
+            Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            & curl.exe @downloadArgs -o $partial $url
+        }
         if ($LASTEXITCODE -ne 0) { throw "ダウンロードに失敗しました: $url" }
         if ((Get-FileHash -Algorithm SHA256 $partial).Hash -ne $sha.ToUpper()) {
             Remove-Item -Force $partial
@@ -364,7 +394,10 @@ if (-not $SkipBuild) {
     }
     Import-MsvcEnvironment
     Build-Whisper
-    if (-not $SkipNemo) { Build-Nemo }
+    if (-not $SkipNemo) {
+        Build-Cohere
+        Build-Nemo
+    }
 }
 if (-not $SkipModels) { Get-Models }
 

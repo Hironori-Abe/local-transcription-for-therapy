@@ -17,12 +17,13 @@ pub(crate) const WHISPER_MODELS_SUBDIR: &str = "whisper-ggml";
 pub(crate) const VAD_MODEL_FILE: &str = "ggml-silero-v6.2.0.bin";
 pub(crate) const DIAR_MODELS_SUBDIR: &str = "nemotron-3-diarization";
 pub(crate) const DIAR_MODEL_FILE: &str = "Nemotron-3-Diarization.q8_0.gguf";
+pub(crate) const COHERE_COMPONENT: &str = "cohere_2b_q8";
+pub(crate) const COHERE_MODELS_SUBDIR: &str = "cohere-transcribe-2.0";
+pub(crate) const COHERE_MODEL_FILE: &str = "cohere-transcribe-2.0-Q8_0.gguf";
 
-/// LoTT がUIから受け付ける言語コード。whisper.cpp全言語の一覧ではなく、製品側の対応言語ポリシー。
-pub(crate) const ASR_SUPPORTED_LANGUAGES: &[&str] = &[
-    "ja", "en", "zh", "hi", "te", "bn", "kn", "ko", "ar", "de", "es", "fr", "it", "pt", "ru", "fa",
-    "id", "tr", "vi", "th", "ur", "ta", "mr", "sw",
-];
+/// Cohere Transcribe 2.0 が受け付ける言語。旧JSONの言語コードの読込には使わない。
+pub(crate) const ASR_SUPPORTED_LANGUAGES: &[&str] =
+    &["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
 
 pub(crate) fn normalize_asr_language(value: Option<&str>) -> Result<String, String> {
     let value = value
@@ -44,7 +45,7 @@ pub(crate) fn normalize_asr_language(value: Option<&str>) -> Result<String, Stri
 /// （scripts/setup-ggml-speech-windows.ps1 / setup-ggml-speech-linux.sh と同じ値。変えるときは揃える）。
 /// どれも利用規約への同意やトークンなしで取得できる。
 pub(crate) struct GgmlModelFile {
-    /// UI の進捗表示の単位（"whisper_turbo" = 音声認識、"diarization" = 話者分離）。
+    /// UI のダウンロード進捗を表示するコンポーネント。
     pub component: &'static str,
     pub label: &'static str,
     pub subdir: &'static str,
@@ -54,7 +55,16 @@ pub(crate) struct GgmlModelFile {
     pub size: u64,
 }
 
-pub(crate) const GGML_MODEL_FILES: [GgmlModelFile; 3] = [
+pub(crate) const GGML_MODEL_FILES: [GgmlModelFile; 4] = [
+    GgmlModelFile {
+        component: COHERE_COMPONENT,
+        label: "音声認識モデル（Cohere Transcribe 2.0 2B Q8）",
+        subdir: COHERE_MODELS_SUBDIR,
+        file: COHERE_MODEL_FILE,
+        url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
+        sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+        size: 2_352_361_856,
+    },
     GgmlModelFile {
         component: "whisper_turbo",
         label: "音声認識モデル（Whisper large-v3-turbo）",
@@ -92,7 +102,7 @@ impl GgmlModelFile {
     /// 配置済みとみなすか。起動や状態確認のたびに 1.6GB をハッシュしないよう、ここではサイズだけを見る
     /// （SHA-256 はダウンロード直後に検証し、一致したものだけを配置する）。
     pub(crate) fn is_installed(&self, models_root: &Path) -> bool {
-        std::fs::metadata(self.path(models_root))
+        std::fs::symlink_metadata(self.path(models_root))
             .map(|m| m.is_file() && m.len() == self.size)
             .unwrap_or(false)
     }
@@ -100,10 +110,9 @@ impl GgmlModelFile {
 
 /// 指定した進捗単位のモデルがすべて配置済みか。
 pub(crate) fn ggml_models_installed(models_root: &Path, component: &str) -> bool {
-    GGML_MODEL_FILES
-        .iter()
-        .filter(|m| m.component == component)
-        .all(|m| m.is_installed(models_root))
+    let mut models = GGML_MODEL_FILES.iter().filter(|m| m.component == component);
+    models.next().is_some_and(|model| model.is_installed(models_root))
+        && models.all(|model| model.is_installed(models_root))
 }
 
 /// VAD はアプリ既定（faster-whisper の vad_parameters）と同じ値を明示する。
@@ -189,6 +198,8 @@ pub(crate) fn whisper_model_file(model: &str) -> Option<&'static str> {
 /// ggml エンジンの実行に必要なファイル一式。
 #[derive(Clone, Debug)]
 pub(crate) struct GgmlSpeechPaths {
+    pub cohere_cli: PathBuf,
+    pub cohere_model: PathBuf,
     pub whisper_cli: PathBuf,
     pub vad_model: PathBuf,
     pub whisper_models_dir: PathBuf,
@@ -209,6 +220,9 @@ impl GgmlSpeechPaths {
         let whisper_models_dir = from_env("LOTT_GGML_WHISPER_MODELS_DIR")
             .unwrap_or_else(|| models_root.join(WHISPER_MODELS_SUBDIR));
         Self {
+            cohere_cli: from_env("LOTT_COHERE_CPP_BIN")
+                .unwrap_or_else(|| engines_root.join("cohere").join("bin").join(exe_name("lott-cohere"))),
+            cohere_model: models_root.join(COHERE_MODELS_SUBDIR).join(COHERE_MODEL_FILE),
             whisper_cli: from_env("LOTT_WHISPER_CPP_BIN").unwrap_or_else(|| {
                 engines_root
                     .join("whisper")
@@ -234,6 +248,24 @@ impl GgmlSpeechPaths {
 
     /// 文字起こしに必要なファイルのうち、見つからないものを返す。
     pub(crate) fn missing_for_transcription(&self, model: &str) -> Vec<String> {
+        let mut missing = Vec::new();
+        if model != COHERE_COMPONENT && model != "turbo" {
+            missing.push(format!("未対応の文字起こしモデル: {model}"));
+        }
+        if !self.cohere_cli.is_file() {
+            missing.push(format!("lott-cohere: {}", self.cohere_cli.display()));
+        }
+        if crate::privacy_guard::validate_local_model(&self.cohere_model).is_err() {
+            missing.push(format!("Cohere Q8: {}", self.cohere_model.display()));
+        }
+        missing
+    }
+
+    pub(crate) fn cohere_backend(&self) -> Option<&'static str> {
+        engine_backend(&self.cohere_cli)
+    }
+
+    pub(crate) fn missing_for_whisper(&self, model: &str) -> Vec<String> {
         let mut missing = Vec::new();
         if !self.whisper_cli.is_file() {
             missing.push(format!("whisper-cli: {}", self.whisper_cli.display()));
@@ -583,12 +615,46 @@ pub(crate) fn split_segments_by_speaker(
                     .collect()
             })
             .unwrap_or_default();
-        if words.is_empty() {
+        let cohere = seg.get("cohereAligned").and_then(Value::as_bool) == Some(true);
+        let source_text = seg.get("text").and_then(Value::as_str).unwrap_or_default();
+        if words.is_empty() || (cohere && words.iter().map(|word| word.0.as_str()).collect::<String>() != source_text) {
             let mut kept = seg.clone();
             kept["speaker"] = speaker_for_span(start, end, &diar)
                 .map(Value::String)
                 .unwrap_or(Value::Null);
+            if cohere {
+                if let Some(row) = kept.as_object_mut() {
+                    row.remove("words");
+                }
+            }
             out.push(kept);
+            continue;
+        }
+
+        if cohere {
+            // Preserve spaces and other original text when slicing at a speaker change.
+            let mut groups: Vec<(Option<String>, Vec<TimedWord>)> = Vec::new();
+            for word in words {
+                let speaker = speaker_for_span(word.1, word.2.max(word.1 + 0.02), &diar);
+                if let Some((previous, group)) = groups.last_mut() {
+                    if *previous == speaker {
+                        group.push(word);
+                        continue;
+                    }
+                }
+                groups.push((speaker, vec![word]));
+            }
+            for (speaker, group) in groups {
+                let start = group[0].1;
+                let end = group.iter().map(|word| word.2).fold(start, f64::max);
+                out.push(json!({
+                    "text": group.iter().map(|word| word.0.as_str()).collect::<String>(),
+                    "start": start, "end": end, "speaker": speaker, "cohereAligned": true,
+                    "words": group.iter().map(|word| json!({
+                        "word": word.0, "start": word.1, "end": word.2
+                    })).collect::<Vec<_>>(),
+                }));
+            }
             continue;
         }
 
@@ -909,7 +975,7 @@ mod tests {
 
     #[test]
     fn language_policy_accepts_only_the_configured_asr_languages() {
-        assert_eq!(ASR_SUPPORTED_LANGUAGES.len(), 24);
+        assert_eq!(ASR_SUPPORTED_LANGUAGES.len(), 14);
         assert_eq!(normalize_asr_language(None).unwrap(), "ja");
         assert_eq!(normalize_asr_language(Some(" EN ")).unwrap(), "en");
         for language in ASR_SUPPORTED_LANGUAGES {
@@ -1104,9 +1170,9 @@ mod tests {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../python_sidecar");
         let paths = GgmlSpeechPaths::resolve(&base.join("speech-engines"), &base.join("models"));
         assert!(
-            paths.missing_for_transcription("turbo").is_empty(),
+            paths.missing_for_whisper("turbo").is_empty(),
             "{:?}",
-            paths.missing_for_transcription("turbo")
+            paths.missing_for_whisper("turbo")
         );
         assert!(
             paths.missing_for_diarization().is_empty(),

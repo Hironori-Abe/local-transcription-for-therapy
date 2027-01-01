@@ -13,8 +13,8 @@ export type SetupProgressMap = Readonly<Record<string, SetupProgressEvent>>;
 
 /** 初期セットアップの状態（Rust の check_all_setup_status。ほかの項目が届いても使わない）。 */
 export interface AllSetupStatus {
-  /** 音声認識モデル（Whisper large-v3-turbo）と無音検出モデル */
-  whisperTurbo: boolean;
+  /** 文字起こしモデル（Cohere Transcribe 2.0 2B Q8_0） */
+  cohere2bQ8: boolean;
   /** 話者分離モデル（Nemotron-3-Diarization） */
   diarization: boolean;
   diarizationExpectedPath: string;
@@ -31,6 +31,7 @@ export interface NeedsFullSetupInput {
   setupChecked: boolean;
   status: AllSetupStatus | null;
   transcriptionTabVisible: boolean;
+  diarizationRequested: boolean;
 }
 
 export interface SetupStatusProjection {
@@ -62,7 +63,8 @@ export function setupErrorProgress(component: string, message: string): SetupPro
 export function needsFullSetup(input: NeedsFullSetupInput): boolean {
   if (input.editorOnlyBuild || !input.tauriRuntime || !input.setupChecked) return false;
   if (!input.status) return true;
-  return input.transcriptionTabVisible && (!input.status.whisperTurbo || !input.status.diarization);
+  return input.transcriptionTabVisible &&
+    (!input.status.cohere2bQ8 || (input.diarizationRequested && !input.status.diarization));
 }
 
 export function projectSetupStatus(status: AllSetupStatus): SetupStatusProjection {
@@ -85,7 +87,7 @@ export function unavailableSetupProjection(): SetupStatusProjection {
 
 export function browserSetupStatus(): AllSetupStatus {
   return {
-    whisperTurbo: true,
+    cohere2bQ8: true,
     diarization: true,
     diarizationExpectedPath: ''
   };

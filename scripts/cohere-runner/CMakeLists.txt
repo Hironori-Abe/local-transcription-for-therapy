@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.20)
+project(lott_cohere LANGUAGES C CXX)
+
+set(LOTT_TRANSCRIBE_SOURCE "" CACHE PATH "Pinned transcribe.cpp source directory")
+set(TRANSCRIBE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_USE_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+add_subdirectory("${LOTT_TRANSCRIBE_SOURCE}" transcribe)
+target_include_directories(transcribe PUBLIC "${LOTT_TRANSCRIBE_SOURCE}/include")
+
+add_executable(lott-cohere main.cpp)
+target_compile_features(lott-cohere PRIVATE cxx_std_17)
+target_link_libraries(lott-cohere PRIVATE transcribe)
+set_target_properties(lott-cohere PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

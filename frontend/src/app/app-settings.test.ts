@@ -7,10 +7,13 @@ import type {
 import {
   resolveGeneralAppSettingsValue
 } from './app-utils.ts';
-import { TRANSCRIPTION_LANGUAGE_OPTIONS } from './transcription-language-options.ts';
+import {
+  isSupportedTranscriptionLanguage,
+  TRANSCRIPTION_LANGUAGE_OPTIONS,
+  VOICE_INPUT_LANGUAGE_OPTIONS
+} from './transcription-language-options.ts';
 
 const options = {
-  transcriptionLanguageOptions: TRANSCRIPTION_LANGUAGE_OPTIONS,
   playbackRateOptions: [0.75, 1, 1.25]
 };
 
@@ -57,7 +60,7 @@ test('general app settings omit invalid optional values without replacing curren
   assert.deepEqual(resolveGeneralAppSettingsValue(settings, options), {});
 });
 
-test('general app settings preserve language fallback and proofread defaults', () => {
+test('general app settings preserve unrecognized language and proofread defaults', () => {
   const settings: AppSettingsV1 = {
     transcription: { device: 'cuda', language: 'unknown' },
     proofread: {},
@@ -66,7 +69,7 @@ test('general app settings preserve language fallback and proofread defaults', (
 
   assert.deepEqual(resolveGeneralAppSettingsValue(settings, options), {
     transcriptionDevice: 'cuda',
-    transcriptionLanguage: 'ja',
+    transcriptionLanguage: 'unknown',
     proofread: {
       locationDetectionScope: {
         mode: 'commonOnly',
@@ -80,18 +83,20 @@ test('general app settings preserve language fallback and proofread defaults', (
   });
 });
 
-test('general app settings accept every catalog language and preserve normalized selection', () => {
+test('Cohere exposes its published languages and old settings keep their codes', () => {
   assert.deepEqual(
-    TRANSCRIPTION_LANGUAGE_OPTIONS.map(({ value }) => value),
-    ['ja', 'en', 'zh', 'hi', 'te', 'bn', 'kn', 'ko', 'ar', 'de', 'es', 'fr', 'it', 'pt', 'ru', 'fa', 'id', 'tr', 'vi', 'th', 'ur', 'ta', 'mr', 'sw']
+    TRANSCRIPTION_LANGUAGE_OPTIONS.map(({ value }) => value).sort(),
+    ['ar', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh']
   );
-  assert.equal(new Set(TRANSCRIPTION_LANGUAGE_OPTIONS.map(({ value }) => value)).size, 24);
-  assert.ok(TRANSCRIPTION_LANGUAGE_OPTIONS.slice(0, 7).every(({ diarizationSupported }) => diarizationSupported));
-  assert.ok(TRANSCRIPTION_LANGUAGE_OPTIONS.slice(7).every(({ diarizationSupported, label }) =>
+  assert.equal(VOICE_INPUT_LANGUAGE_OPTIONS.length, 24);
+  assert.ok(TRANSCRIPTION_LANGUAGE_OPTIONS.slice(0, 3).every(({ diarizationSupported }) => diarizationSupported));
+  assert.ok(TRANSCRIPTION_LANGUAGE_OPTIONS.slice(3).every(({ diarizationSupported, label }) =>
     !diarizationSupported && label.endsWith('（話者分離非対応）')
   ));
 
-  for (const language of TRANSCRIPTION_LANGUAGE_OPTIONS) {
+  const unsupported = VOICE_INPUT_LANGUAGE_OPTIONS.filter(({ value }) => !isSupportedTranscriptionLanguage(value));
+  assert.equal(unsupported.length, 13);
+  for (const language of [...TRANSCRIPTION_LANGUAGE_OPTIONS, ...unsupported]) {
     assert.equal(
       resolveGeneralAppSettingsValue({ transcription: { language: ` ${language.value.toUpperCase()} ` } }, options)
         .transcriptionLanguage,

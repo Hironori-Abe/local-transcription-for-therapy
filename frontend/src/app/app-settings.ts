@@ -14,6 +14,7 @@ export interface GgmlSpeechStatus {
   missingForDiarization: string[];
   /** 実行ファイルのビルド種別（'vulkan' / 'cuda' / 'cpu'。不明なら null）。 */
   whisperBackend?: string | null;
+  cohereBackend?: string | null;
   nemoBackend?: string | null;
 }
 
@@ -49,6 +50,7 @@ export interface AppSettingsV1 {
     device?: string;
     speakerCount?: number;
   };
+  voiceInput?: { language?: string };
   proofread?: {
     chunkSize?: number;
     chunkMaxChars?: number;
@@ -82,6 +84,5 @@ export interface GeneralAppSettingsValue {
 }
 
 export interface GeneralAppSettingsOptions {
-  transcriptionLanguageOptions: ReadonlyArray<{ value: string }>;
   playbackRateOptions: ReadonlyArray<number>;
 }

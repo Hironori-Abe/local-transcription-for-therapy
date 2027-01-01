@@ -24,6 +24,7 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 mod ggml_speech;
 mod speech_preparation;
+mod cohere_output;
 mod privacy_guard;
 #[cfg(test)]
 #[path = "../../vendor/wry/src/webview2/context_menu_policy.rs"]
@@ -256,7 +257,7 @@ fn output_in_kill_job(cmd: &mut Command) -> std::io::Result<std::process::Output
 /// 登録は per-user（HKCU）で、アンインストール時にも削除しない。Full 版と Editor 版は同じ
 /// exe 名を共有し、片方を消しても他方が使い続けるため。残っても無害な空の除外エントリだけ。
 #[cfg(any(target_os = "windows", test))]
-const WER_EXCLUDED_CHILD_EXES: &[&str] = &["whisper-cli.exe", "nemo-speech.exe"];
+const WER_EXCLUDED_CHILD_EXES: &[&str] = &["whisper-cli.exe", "nemo-speech.exe", "lott-cohere.exe"];
 
 /// 除外登録する exe 名の一覧（子プロセス + 本体）。重複は除く。
 #[cfg(any(target_os = "windows", test))]
@@ -687,23 +688,12 @@ fn cpu_startup_check(app: &AppHandle, window: &tauri::WebviewWindow) {
         cpu_startup_requirement_failures(installed_memory, avx2_supported, logical_threads);
 
     if failures.is_empty() {
-        let (title, cpu_text) = if driver_hint.is_some() {
-            (
-                "GPUのドライバーを確認してください",
-                "このままでは GPU を使えないため、CPUで処理します。\n\
-一連の作業のために、音声ファイルの1.5〜2.5倍程度の処理時間がかかります（1時間音声なら1.5〜2.5時間）。",
-            )
-        } else {
-            (
-                "CPUでの処理について",
-                "GPUが見つからないため、CPUで処理します。\n\
-一連の作業のために、音声ファイルの1.5〜2.5倍程度の処理時間がかかります（1時間音声なら1.5〜2.5時間）。\n\
-頻繁・継続的な利用には、GPU（NVIDIA / AMD / Intel）を搭載したPCをお勧めします。",
-            )
+        let Some(hint) = driver_hint else {
+            return;
         };
         app.dialog()
-            .message(format!("{hint_section}{cpu_text}"))
-            .title(title)
+            .message(format!("{hint}\n\nCPUで処理します。"))
+            .title("GPUのドライバーを確認してください")
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCustom("OK".to_string()))
             .parent(window)
@@ -770,10 +760,10 @@ fn generate_editor_voice_input_candidates_blocking(
     generate_whisper_voice_input_candidates_blocking(&app, &request)
 }
 
-/// Editor / Vulkan 版の音声入力に使う Whisper モデル（文字起こしの既定と同じ）。
+/// Full / Editor 版のマイク入力用 Whisper モデル。
 const VOICE_INPUT_WHISPER_MODEL: &str = "turbo";
 
-/// 文字起こしと同じ言語設定で1回だけ書き起こし、候補1件として返す。
+/// マイク入力の言語設定で1回だけ書き起こし、候補1件として返す。
 /// 日本語のみフィラー例文を使い、他言語には日本語の例文を渡さない。
 /// 以前は例文なしの2回目も実行して候補を2件にしていたが、待ち時間の短さを優先して1回にした。
 /// 前後行の文脈は使わない（Whisper のプロンプトに入れると、話していない語が紛れ込むため）。
@@ -785,7 +775,7 @@ fn generate_whisper_voice_input_candidates_blocking(
     use base64::{engine::general_purpose::STANDARD, Engine};
 
     let paths = resolve_ggml_speech_paths(app)?;
-    let missing = paths.missing_for_transcription(VOICE_INPUT_WHISPER_MODEL);
+    let missing = paths.missing_for_whisper(VOICE_INPUT_WHISPER_MODEL);
     if !missing.is_empty() {
         return Err(format!(
             "音声入力に使う文字起こしモデル（whisper.cpp）の準備が済んでいません。設定画面のセットアップを完了してから、もう一度お試しください。\n不足: {}",
@@ -963,6 +953,12 @@ static TRANSCRIPTION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DIARIZATION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WHISPER_VOICE_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SETUP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static CANCEL_MODEL_SETUP: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn cancel_model_setup() {
+    CANCEL_MODEL_SETUP.store(true, Ordering::Release);
+}
 
 /// 二重起動ガードの RAII ハンドル。
 /// `try_acquire` 成功時のみ生成され、Drop 時にフラグを解放する。
@@ -1865,7 +1861,8 @@ struct SaveTranscriptionJsonRequest {
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct AllSetupStatus {
-    whisper_turbo: bool,
+    #[serde(rename = "cohere2bQ8")]
+    cohere_2b_q8: bool,
     diarization: bool,
     diarization_expected_path: String,
     gemma_gguf: bool,
@@ -3550,7 +3547,9 @@ fn dev_delete_downloaded_models(app: AppHandle, target: Option<String>) -> DevDe
         }
     };
     for model in ggml_speech::GGML_MODEL_FILES.iter() {
-        if target != "all" && target != model.component {
+        if (target == "all" && model.component == "whisper_turbo")
+            || (target != "all" && target != model.component)
+        {
             continue;
         }
         let path = model.path(&models_root);
@@ -3757,7 +3756,7 @@ fn whisper_voice_input_pack_total_bytes() -> u64 {
 }
 
 fn check_editor_voice_input_pack_status_impl(app: &AppHandle) -> EditorVoiceInputPackStatus {
-    if is_editor_build(app) {
+    {
         let paths = resolve_ggml_speech_paths(app).ok();
         let whisper_cli_present = paths
             .as_ref()
@@ -3770,7 +3769,7 @@ fn check_editor_voice_input_pack_status_impl(app: &AppHandle) -> EditorVoiceInpu
             whisper_cli_present,
             whisper_models_installed,
         );
-        return EditorVoiceInputPackStatus {
+        EditorVoiceInputPackStatus {
             installed,
             cpu_backend_required: false,
             cpu_backend: false,
@@ -3782,28 +3781,7 @@ fn check_editor_voice_input_pack_status_impl(app: &AppHandle) -> EditorVoiceInpu
             ffmpeg_required: false,
             ffmpeg: true,
             ffmpeg_expected_path: String::new(),
-        };
-    }
-    // Vulkan 版の音声入力は whisper.cpp（文字起こしと同じモデル）を使うため、
-    // 追加のパックは無い。文字起こしの準備が済んでいれば使える。
-    let installed = resolve_ggml_speech_paths(app)
-        .map(|p| {
-            p.missing_for_transcription(VOICE_INPUT_WHISPER_MODEL)
-                .is_empty()
-        })
-        .unwrap_or(false);
-    EditorVoiceInputPackStatus {
-        installed,
-        cpu_backend_required: false,
-        cpu_backend: true,
-        cpu_backend_expected_path: String::new(),
-        gemma_gguf: true,
-        gemma_gguf_expected_path: String::new(),
-        mmproj_gguf: true,
-        mmproj_gguf_expected_path: String::new(),
-        ffmpeg_required: false,
-        ffmpeg: true,
-        ffmpeg_expected_path: String::new(),
+        }
     }
 }
 
@@ -3857,38 +3835,6 @@ fn llama_cpu_backend_asset_name() -> Result<String, String> {
 
 
 
-fn powershell_single_quoted(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-fn spawn_file_download(url: &str, dest_file: &Path) -> Result<Child, String> {
-    // Only called by the Windows fallback in spawn_resumable_download.
-    let mut curl = Command::new(windows_system_tool("curl.exe", "curl.exe"));
-    apply_windows_no_window(&mut curl);
-    curl.args(curl_download_args(url, dest_file, false))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    match curl.spawn() {
-        Ok(child) => Ok(child),
-        Err(curl_err) => {
-            let script = format!(
-                "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri {} -OutFile {} -UseBasicParsing",
-                powershell_single_quoted(url),
-                powershell_single_quoted(dest_file.to_string_lossy().as_ref())
-            );
-            let mut cmd = Command::new(windows_system_tool(
-                "WindowsPowerShell\\v1.0\\powershell.exe", "powershell",
-            ));
-            apply_windows_no_window(&mut cmd);
-            cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"])
-                .arg(script)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            cmd.spawn().map_err(|e| format!("ダウンロード処理の起動に失敗しました: curl={curl_err}; powershell={e}"))
-        }
-    }
-}
-
 fn ffmpeg_lgpl_asset_name() -> Result<String, String> {
     // setup_ffmpeg_lgpl.py（Full版の同梱ffmpeg取得スクリプト）と同じ BtbN latest LGPL ビルド。
     if cfg!(target_os = "windows") {
@@ -3937,13 +3883,13 @@ fn install_editor_voice_input_pack_blocking(app: AppHandle) -> Result<bool, Stri
 
 #[tauri::command]
 async fn install_editor_voice_input_pack(app: AppHandle) -> Result<bool, String> {
-    if is_vulkan_build(&app) {
-        return Err(
-            "この版の音声入力は whisper.cpp を使用します。追加の音声入力パックはありません。"
-                .to_string(),
-        );
-    }
-    tauri::async_runtime::spawn_blocking(move || install_editor_voice_input_pack_blocking(app))
+    let guard = TaskRunGuard::try_acquire(&SETUP_ACTIVE)
+        .ok_or_else(|| "モデルのセットアップは既に実行中です。".to_string())?;
+    CANCEL_MODEL_SETUP.store(false, Ordering::Release);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        install_editor_voice_input_pack_blocking(app)
+    })
         .await
         .map_err(|e| format!("音声入力パックの導入タスクエラー: {e}"))?
 }
@@ -3986,10 +3932,8 @@ fn dev_delete_editor_voice_input_pack(app: AppHandle) -> EditorVoiceInputPackDel
     let mut not_found = Vec::new();
     let mut errors = Vec::new();
 
-    // Editor版の開発用削除はダウンロード済みWhisperモデルだけを対象にする。
-    // フル機能版の音声入力は文字起こしと同じモデルを使うため、ここでは消さない。
-    if is_editor_build(&app) {
-        if let Ok(models_root) = resolve_ggml_models_root(&app) {
+    // 録音用の Whisper モデルだけを対象にする。
+    if let Ok(models_root) = resolve_ggml_models_root(&app) {
             for path in editor_whisper_model_file_paths(&models_root) {
                 delete_file_recording(&path, &mut deleted, &mut not_found, &mut errors);
                 delete_file_recording(
@@ -4002,7 +3946,6 @@ fn dev_delete_editor_voice_input_pack(app: AppHandle) -> EditorVoiceInputPackDel
                     &mut errors,
                 );
             }
-        }
     }
     EditorVoiceInputPackDeleteResponse {
         deleted,
@@ -4016,18 +3959,15 @@ fn check_all_setup_status(app: AppHandle) -> Result<AllSetupStatus, String> {
     check_all_setup_status_vulkan(&app)
 }
 
-/// Vulkan 版のセットアップ状態。項目は CUDA 版と同じ構造体に載せ、画面の行をそのまま使う
-/// （whisper_turbo = whisper.cpp のモデルと VAD、diarization = Nemotron）。
-/// LLM/Gemma 4 は含まず、Python も同梱しない。LLM 関連の状態項目は false/空で返して
-/// Vulkan のセットアップ画面に校正モデルやバックエンドの行を出さない。
+/// Full 版の文字起こしと話者分離のモデル取得状況。
 fn check_all_setup_status_vulkan(app: &AppHandle) -> Result<AllSetupStatus, String> {
     let models_root = resolve_ggml_models_root(app)?;
-    let whisper_turbo = !should_emulate_missing_community_1()
-        && ggml_speech::ggml_models_installed(&models_root, "whisper_turbo");
+    let cohere_2b_q8 = !should_emulate_missing_community_1()
+        && setup_component_ready(&models_root, ggml_speech::COHERE_COMPONENT);
     let diarization = !should_emulate_missing_community_1()
         && ggml_speech::ggml_models_installed(&models_root, "diarization");
     Ok(AllSetupStatus {
-        whisper_turbo,
+        cohere_2b_q8,
         diarization,
         diarization_expected_path: models_root
             .join(ggml_speech::DIAR_MODELS_SUBDIR)
@@ -5172,7 +5112,7 @@ mod tests {
         assert!(temp.is_absolute() && temp.is_dir());
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../python_sidecar");
         let paths = GgmlSpeechPaths::resolve(&base.join("speech-engines"), &base.join("models"));
-        assert!(paths.missing_for_transcription("turbo").is_empty());
+        assert!(paths.missing_for_whisper("turbo").is_empty());
         assert!(paths.missing_for_diarization().is_empty());
         let ffmpeg = env::var_os("FFMPEG_BIN").expect("validated LGPL ffmpeg required");
         let mut probe = Command::new(&ffmpeg);
@@ -5218,7 +5158,7 @@ mod tests {
         let (segments, text) = ggml_speech::convert_whisper_output(&json, "ja", true).unwrap();
         assert!(!segments.is_empty() && !text.trim().is_empty());
         let prepared = speech_preparation::test_prepared_cpu_audio(&paths, &wav, temp.clone()).unwrap();
-        let (prepared_segments, prepared_text) = ggml_speech::convert_whisper_output(&prepared, "ja", true).unwrap();
+        let (prepared_segments, prepared_text) = cohere_output::convert(&prepared, "ja", "cpu").unwrap();
         assert!(!prepared_segments.is_empty() && !prepared_text.trim().is_empty());
 
         let diar_file = temp.join(format!("{}.json", private_temp_name("privacy-diar")));
@@ -5247,17 +5187,17 @@ mod tests {
             .find(|model| model.file == ggml_speech::VAD_MODEL_FILE).unwrap();
         let dir = ExportTestDir::new("download-test");
         let file = dir.0.join("model.part");
-        assert!(spawn_resumable_download(model.url, &file).unwrap().wait().unwrap().success());
+        assert!(spawn_resumable_download(model.url, &file, false).unwrap().wait().unwrap().success());
         assert_eq!(fs::metadata(&file).unwrap().len(), model.size);
         assert_eq!(sha256_file_hex(&file).unwrap(), model.sha256);
         fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(65_536).unwrap();
-        assert!(spawn_resumable_download(model.url, &file).unwrap().wait().unwrap().success());
+        assert!(spawn_resumable_download(model.url, &file, true).unwrap().wait().unwrap().success());
         assert_eq!(fs::metadata(&file).unwrap().len(), model.size);
         assert_eq!(sha256_file_hex(&file).unwrap(), model.sha256);
         #[cfg(windows)]
         {
             fs::remove_file(&file).unwrap();
-            assert!(spawn_file_download(model.url, &file).unwrap().wait().unwrap().success());
+            assert!(spawn_resumable_download(model.url, &file, false).unwrap().wait().unwrap().success());
             assert_eq!(sha256_file_hex(&file).unwrap(), model.sha256);
         }
     }
@@ -5655,15 +5595,16 @@ mod tests {
         let names = wer_excluded_exe_names(Some("lott.exe"));
         assert!(names.iter().any(|n| n == "whisper-cli.exe"));
         assert!(names.iter().any(|n| n == "nemo-speech.exe"));
+        assert!(names.iter().any(|n| n == "lott-cohere.exe"));
         assert!(names.iter().any(|n| n == "lott.exe"));
         assert!(names.iter().all(|n| !n.to_ascii_lowercase().contains("ffmpeg")));
         assert!(WER_EXCLUDED_CHILD_EXES
             .iter()
             .all(|n| !n.to_ascii_lowercase().contains("ffmpeg")));
         // 本体名が子と同じでも、空でも、重複・空エントリを作らない。
-        assert_eq!(wer_excluded_exe_names(Some("WHISPER-CLI.EXE")).len(), 2);
-        assert_eq!(wer_excluded_exe_names(Some("")).len(), 2);
-        assert_eq!(wer_excluded_exe_names(None).len(), 2);
+        assert_eq!(wer_excluded_exe_names(Some("WHISPER-CLI.EXE")).len(), 3);
+        assert_eq!(wer_excluded_exe_names(Some("")).len(), 3);
+        assert_eq!(wer_excluded_exe_names(None).len(), 3);
     }
 
     #[test]
@@ -5897,7 +5838,7 @@ mod tests {
     #[test]
     fn ggml_model_table_is_pinned_and_verifiable() {
         for model in ggml_speech::GGML_MODEL_FILES.iter() {
-            assert!(matches!(model.component, "whisper_turbo" | "diarization"));
+            assert!(matches!(model.component, "whisper_turbo" | "diarization" | ggml_speech::COHERE_COMPONENT));
             assert_eq!(model.sha256.len(), 64);
             assert!(model.sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
             assert!(model.url.starts_with("https://huggingface.co/"));
@@ -7193,7 +7134,7 @@ fn run_transcription_blocking(
         .as_deref()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("turbo")
+        .unwrap_or(ggml_speech::COHERE_COMPONENT)
         .to_string();
     let requested_compute_type = request
         .compute_type
@@ -7336,9 +7277,6 @@ fn run_transcription_blocking(
         });
     }
     let stdout = output.stdout.clone();
-    let used_gpu_fallback = false;
-    let gpu_fallback_reason: Option<String> = None;
-
     let parsed_json = parse_json_from_mixed_output(&stdout);
 
     if !output.status.success() {
@@ -7367,6 +7305,9 @@ fn run_transcription_blocking(
     if let Some(success) = json.get("success").and_then(Value::as_bool) {
         if success {
             let mut result = json.get("result").cloned();
+            let used_cpu_fallback = transcription_device == "cuda"
+                && result.as_ref().and_then(|result| result.pointer("/settings/device"))
+                    .and_then(Value::as_str) == Some("cpu");
 
             if request.diarization {
                 let mut diarization_output = if let Some(handle) = parallel_diar_handle {
@@ -7378,10 +7319,10 @@ fn run_transcription_blocking(
                     );
                     handle
                         .join()
-                        .map_err(|_| "話者分離スレッドが異常終了しました。".to_string())??
+                        .unwrap_or_else(|_| Err("話者分離スレッドが異常終了しました。".to_string()))
+                        .unwrap_or_else(|error| ggml_failure_result(error, None, String::new()))
                 } else {
-                    // 継次処理モード：話者分離開始前にwhisper完了セグメントをAngularへ送信し
-                    // CPU LLM校正を話者分離と並行して早期起動できるようにする
+                    // 継次処理モードでは文字起こし結果を先に画面へ送る。
                     if let Some(ref r) = result {
                         if let Some(segs) = r.get("segments") {
                             let _ = app.emit(
@@ -7407,7 +7348,8 @@ fn run_transcription_blocking(
                         RunningTaskKind::Transcription,
                         "transcription-progress",
                         request.ggml_gpu_uuid.as_deref(),
-                    )?
+                    )
+                    .unwrap_or_else(|error| ggml_failure_result(error, None, String::new()))
                 };
                 eprintln!(
                     "[LoTT][transcription][run_id={run_id}][stage=diarization_sidecar_done] elapsed_ms={} exit={:?} stdout_bytes={} stderr_bytes={}",
@@ -7458,7 +7400,8 @@ fn run_transcription_blocking(
                             RunningTaskKind::Transcription,
                             "transcription-progress",
                             request.ggml_gpu_uuid.as_deref(),
-                        )?;
+                        )
+                        .unwrap_or_else(|error| ggml_failure_result(error, None, String::new()));
                         if retry_output.status.success() {
                             diarization_output = retry_output;
                             diarization_device = "cpu".to_string();
@@ -7470,95 +7413,94 @@ fn run_transcription_blocking(
                     }
                 }
 
-                if !diarization_output.status.success() {
-                    let parsed_diarization_json =
-                        parse_json_from_mixed_output(&diarization_output.stdout);
-                    let message = build_detailed_sidecar_error_message(
-                        "話者分離処理でエラーが発生しました",
-                        &diarization_output,
-                        parsed_diarization_json.as_ref(),
-                    );
+                if take_cancel_requested(RunningTaskKind::Transcription) {
                     return Ok(RunTranscriptionResponse {
                         success: false,
                         result: None,
-                        error_message: Some(message),
+                        error_message: Some("文字起こし処理を中止しました。".to_string()),
                     });
                 }
 
-                let diarization_json = parse_json_from_mixed_output(&diarization_output.stdout)
-                    .ok_or_else(|| "話者分離結果の JSON 解析に失敗しました。".to_string())?;
-
-                let diarization_result = diarization_json
-                    .get("result")
-                    .cloned()
-                    .ok_or_else(|| "話者分離結果が不正です。".to_string())?;
-                if let Some(actual_device) =
-                    diarization_result.get("device").and_then(Value::as_str)
-                {
-                    if (actual_device == "cpu" || actual_device == "cuda")
-                        && actual_device != diarization_device
+                let diarization_result = diarization_output.status.success()
+                    .then(|| parse_json_from_mixed_output(&diarization_output.stdout))
+                    .flatten()
+                    .and_then(|json| json.get("result").cloned());
+                if let Some(diarization_result) = diarization_result {
+                    if let Some(actual_device) =
+                        diarization_result.get("device").and_then(Value::as_str)
                     {
-                        diarization_note = Some(
-                            "話者分離は GPU が利用できなかったため CPU 実行になりました。"
-                                .to_string(),
-                        );
-                        diarization_device = actual_device.to_string();
+                        if (actual_device == "cpu" || actual_device == "cuda")
+                            && actual_device != diarization_device
+                        {
+                            diarization_note = Some(
+                                "話者分離は GPU が利用できなかったため CPU 実行になりました。"
+                                    .to_string(),
+                            );
+                            diarization_device = actual_device.to_string();
+                        }
                     }
-                }
 
-                let diarization_segments = diarization_result
-                    .get("segments")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-
-                if let Some(result_obj) = result.as_mut() {
-                    let transcription_segment_count = result_obj
+                    let diarization_segments = diarization_result
                         .get("segments")
                         .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    let assign_started = Instant::now();
-                    eprintln!(
-                        "[LoTT][transcription][run_id={run_id}][stage=speaker_assignment_start] transcription_segments={} diarization_segments={}",
-                        transcription_segment_count,
-                        diarization_segments.len()
-                    );
-                    assign_speakers_to_segments(result_obj, &diarization_segments);
-                    eprintln!(
-                        "[LoTT][transcription][run_id={run_id}][stage=speaker_assignment_done] elapsed_ms={}",
-                        assign_started.elapsed().as_millis()
-                    );
-                }
+                        .cloned()
+                        .unwrap_or_default();
 
-                if let Some(obj) = result.as_mut().and_then(Value::as_object_mut) {
-                    obj.insert("diarizationRequested".to_string(), Value::Bool(true));
-                    obj.insert(
-                        "diarization".to_string(),
-                        serde_json::json!({
-                            "requested": true,
-                            "applied": true,
-                            "status": "applied",
-                            "device": diarization_device,
-                            "requestedDevice": transcription_device,
-                            "gpuFallback": transcription_device == "cuda" && diarization_device == "cpu",
-                            "requestedSpeakerCount": requested_speaker_count,
-                            "provider": diarization_result.get("provider").and_then(Value::as_str),
-                            "segments": diarization_segments,
-                            "summary": diarization_result.get("summary").cloned().unwrap_or(Value::Null),
-                            "note": diarization_note
-                        }),
-                    );
+                    if let Some(result_obj) = result.as_mut() {
+                        let transcription_segment_count = result_obj
+                            .get("segments")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        let assign_started = Instant::now();
+                        eprintln!(
+                            "[LoTT][transcription][run_id={run_id}][stage=speaker_assignment_start] transcription_segments={} diarization_segments={}",
+                            transcription_segment_count,
+                            diarization_segments.len()
+                        );
+                        assign_speakers_to_segments(result_obj, &diarization_segments);
+                        eprintln!(
+                            "[LoTT][transcription][run_id={run_id}][stage=speaker_assignment_done] elapsed_ms={}",
+                            assign_started.elapsed().as_millis()
+                        );
+                    }
+
+                    if let Some(obj) = result.as_mut().and_then(Value::as_object_mut) {
+                        obj.insert("diarizationRequested".to_string(), Value::Bool(true));
+                        obj.insert(
+                            "diarization".to_string(),
+                            serde_json::json!({
+                                "requested": true,
+                                "applied": true,
+                                "status": "applied",
+                                "device": diarization_device,
+                                "requestedDevice": transcription_device,
+                                "gpuFallback": transcription_device == "cuda" && diarization_device == "cpu",
+                                "requestedSpeakerCount": requested_speaker_count,
+                                "provider": diarization_result.get("provider").and_then(Value::as_str),
+                                "segments": diarization_segments,
+                                "summary": diarization_result.get("summary").cloned().unwrap_or(Value::Null),
+                                "note": diarization_note
+                            }),
+                        );
+                    }
+                } else if let Some(obj) = result.as_mut().and_then(Value::as_object_mut) {
+                    obj.insert("diarizationRequested".into(), Value::Bool(true));
+                    obj.insert("diarization".into(), serde_json::json!({
+                        "requested": true,
+                        "applied": false,
+                        "status": "failed",
+                        "segments": [],
+                        "note": "話者分離に失敗しました。文字起こし結果を表示します。話者は編集画面で指定できます。"
+                    }));
                 }
             }
 
-            if used_gpu_fallback {
+            if used_cpu_fallback {
                 if let Some(obj) = result.as_mut().and_then(Value::as_object_mut) {
                     obj.insert("fallbackUsed".to_string(), Value::Bool(true));
                     obj.insert(
                         "fallbackReason".to_string(),
-                        Value::String(gpu_fallback_reason.unwrap_or_else(|| {
-                            "GPU 内フォールバックが実行されました。".to_string()
-                        })),
+                        Value::String("文字起こしは CPU で完了しました。".to_string()),
                     );
                 }
             }
@@ -7811,7 +7753,7 @@ fn resolve_ggml_speech_paths(app: &AppHandle) -> Result<GgmlSpeechPaths, String>
     // Editor / Vulkan 版は whisper.cpp をインストーラーに同梱する（resources/speech-engines/whisper）。
     let engines_root = bundled_resource_dir_candidates(app, "speech-engines")
         .into_iter()
-        .find(|dir| dir.join("whisper").is_dir())
+        .find(|dir| dir.join("cohere").is_dir() || dir.join("whisper").is_dir())
         .unwrap_or_else(|| data_dir.join("speech-engines"));
     Ok(GgmlSpeechPaths::resolve(&engines_root, &models_root))
 }
@@ -8022,14 +7964,14 @@ fn apply_ggml_vulkan_device(
     Some(device)
 }
 
-/// whisper.cpp で文字起こしする（transcribe_cli.py と同じ結果形式）。
+/// Cohere の出力をアプリの文字起こし結果形式に揃える。
 fn execute_ggml_transcription(
     app: &AppHandle,
     audio_path: &str,
     device: &str,
     model: &str,
     language: &str,
-    low_memory_mode: bool,
+    _low_memory_mode: bool,
     keep_fillers: bool,
     ggml_gpu_uuid: Option<&str>,
     audio_preprocess: Option<&str>,
@@ -8038,97 +7980,76 @@ fn execute_ggml_transcription(
     let missing = paths.missing_for_transcription(model);
     if !missing.is_empty() {
         return Ok(ggml_failure_result(
-            format!(
-                "ggml エンジン（whisper.cpp）の準備が済んでいません。{} を実行してください。\n不足: {}",
-                GGML_SPEECH_SETUP_SCRIPT,
-                missing.join(" / ")
-            ),
+            format!("Cohere Q8 の準備が済んでいません。{} を実行してください。\n不足: {}", GGML_SPEECH_SETUP_SCRIPT, missing.join(" / ")),
             None,
             String::new(),
         ));
     }
-    let use_gpu = device != "cpu";
     let key = speech_preparation::Key::new(
         &paths, audio_path, device, model, language, ggml_gpu_uuid, audio_preprocess, keep_fillers,
     )?;
-    emit_progress(app, "preprocessing", "音声とモデルを準備しています...", Some(3.0));
-    let cached = match speech_preparation::take(&key) {
-        Ok(value) => value,
-        Err(error) => return Ok(ggml_failure_result(error, None, String::new())),
-    };
-    let mut prepared = match cached {
-        Some(value) => value,
-        None => match speech_preparation::build_now(app, &paths, key) {
-            Ok(value) => value,
-            Err(error) => return Ok(ggml_failure_result(error, None, String::new())),
-        },
-    };
-    let gpu = prepared.gpu.clone();
-    let device_label = match (&gpu, use_gpu) {
-        (Some(d), _) => d.name.clone(),
-        (None, true) => "GPU".to_string(),
-        (None, false) => "CPU".to_string(),
-    };
-    emit_progress(
-        app, "transcribing",
-        &format!("whisper.cpp で文字起こし中です...（{device_label}）"), Some(5.0),
-    );
-    let mut last = 0u32;
-    let exec = match prepared.run(|line| {
-        if let Some(p) = ggml_speech::parse_whisper_progress(line) {
-            if p > last {
-                last = p;
-                emit_progress(app, "transcribing", "音声を文字起こし中です...（whisper.cpp）", Some(5.0 + p as f64 * 0.9));
-            }
-        }
+    emit_progress(app, "preprocessing", "音声とモデルを準備しています...", None);
+    let mut prepared = match speech_preparation::take(&key).and_then(|cached| match cached {
+        Some(prepared) => Ok(prepared),
+        None => speech_preparation::build_now(app, &paths, key),
     }) {
-        Ok(value) => value,
+        Ok(prepared) => prepared,
         Err(error) => return Ok(ggml_failure_result(error, None, String::new())),
     };
-    let out_json = &prepared.out_json;
+    let device_label = prepared.gpu.as_ref().map(|gpu| gpu.name.as_str()).unwrap_or("CPU");
+    emit_progress(app, "transcribing", &format!("Cohere Q8 で文字起こし中です（{device_label}）"), None);
+    let mut exec = match prepared.run(|_| {}) {
+        Ok(exec) => exec,
+        Err(error) => return Ok(ggml_failure_result(error, None, String::new())),
+    };
+    if exec.status.code() == Some(21)
+        && prepared.gpu.is_some()
+        && !TRANSCRIPTION_CANCEL_REQUESTED.load(Ordering::SeqCst)
+    {
+        emit_progress(app, "transcribing", "文字起こしを CPU で再試行します。", None);
+        exec = match prepared.retry_cpu(None).and_then(|()| prepared.run(|_| {})) {
+            Ok(exec) => exec,
+            Err(error) => return Ok(ggml_failure_result(error, None, String::new())),
+        };
+    }
     if !exec.status.success() {
-        let tail = ggml_speech::tail_chars(exec.stderr.trim(), 1500);
         return Ok(ggml_failure_result(
-            format!(
-                "whisper.cpp の文字起こしに失敗しました（exit={:?}）。\n{tail}",
-                exec.status.code()
+            privacy_guard::output_error(
+                "Cohere Q8 の文字起こしに失敗しました",
+                exec.status.code(), exec.stdout.len(), exec.stderr.len(),
             ),
-            Some(exec.status),
-            exec.stderr,
+            Some(exec.status), String::new(),
         ));
     }
-    // トークンがバイト断片の場合に不正な UTF-8 が混ざることがあるため、置換文字を許して読む。
-    let raw = fs::read(&out_json)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .map_err(|e| format!("whisper.cpp の出力を読み込めませんでした: {e}"))?;
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("whisper.cpp の出力 JSON を解析できませんでした: {e}"))?;
-    let (segments, text) = ggml_speech::convert_whisper_output(&parsed, language, keep_fillers)?;
-    let filler_prompt_applied = ggml_speech::uses_filler_prompt(language, keep_fillers);
-    // 長尺安定モードでも探索幅は下げない（ggml_speech::WHISPER_BEAM_SIZE のコメント参照）。
-    let beam = ggml_speech::WHISPER_BEAM_SIZE;
+    let gpu = prepared.gpu.as_ref();
+    let runtime_backend = if gpu.is_some() { "vulkan" } else { "cpu" };
+    let output_file = fs::File::open(&prepared.out_json)
+        .map_err(|_| "Cohere の出力を読み込めませんでした。")?;
+    if output_file.metadata().map_err(|_| "Cohere の出力を確認できませんでした。")?.len() > 64 * 1024 * 1024 {
+        return Err("Cohere の出力が上限を超えました。".into());
+    }
+    let parsed: Value = serde_json::from_reader(BufReader::new(output_file))
+        .map_err(|_| "Cohere の出力 JSON が不正です。")?;
+    let (segments, text) = cohere_output::convert(&parsed, language, runtime_backend)?;
+    let has_words = segments.iter().any(|segment| segment.get("words").is_some());
     let result = serde_json::json!({
         "success": true,
         "result": {
             "text": text,
             "segments": segments,
             "settings": {
-                "engine": "whisper.cpp",
-                "gpu": gpu.as_ref().map(|d| d.name.clone()),
-                "model": model,
-                "device": if use_gpu { "cuda" } else { "cpu" },
-                "computeType": "ggml",
+                "engine": "transcribe.cpp",
+                "engineVersion": "0.6.0",
+                "gpu": gpu.map(|d| &d.name),
+                "model": ggml_speech::COHERE_COMPONENT,
+                "modelRevision": "c5ee570b152bafdede71a08da15a10526d889209",
+                "device": if gpu.is_some() { "cuda" } else { "cpu" },
+                "computeType": "Q8_0",
+                "quantization": "Q8_0",
                 "language": language,
-                "vadFilter": true,
-                "wordTimestamps": false,
-                "lowMemoryMode": low_memory_mode,
-                "keepFillers": keep_fillers,
+                "transcriptStyle": "verbatim",
+                "wordTimestamps": has_words,
                 "audioPreprocess": normalized_audio_preprocess(audio_preprocess),
-                // 利用者の追加指示・用語辞書は使わない（話されていない語が出力へ紛れ込むのを防ぐため）。
-                "initialPrompt": if filler_prompt_applied { Value::from(ggml_speech::FILLER_PROMPT) } else { Value::Null },
-                "beamSize": beam,
-                "bestOf": beam,
-                "conditionOnPreviousText": false,
             },
             "diarizationRequested": false,
             "diarization": {
@@ -8143,11 +8064,7 @@ fn execute_ggml_transcription(
         }
     });
     emit_progress(app, "postprocess", "結果を整形しています...", Some(97.0));
-    Ok(SidecarExecResult {
-        status: exec.status,
-        stdout: result.to_string(),
-        stderr: exec.stderr,
-    })
+    Ok(SidecarExecResult { status: exec.status, stdout: result.to_string(), stderr: String::new() })
 }
 
 /// NeMo-Speech.cpp + Nemotron-3-Diarization で話者分離する（diarize_cli.py と同じ結果形式）。
@@ -8291,6 +8208,7 @@ struct GgmlSpeechStatus {
     missing_for_diarization: Vec<String>,
     /// 実行ファイルのビルド種別（"vulkan" / "cuda" / "cpu"。不明なら null）。GPU 選択欄の表示に使う
     whisper_backend: Option<&'static str>,
+    cohere_backend: Option<&'static str>,
     nemo_backend: Option<&'static str>,
 }
 
@@ -8301,7 +8219,7 @@ fn check_ggml_speech_status(
     model: Option<String>,
 ) -> Result<GgmlSpeechStatus, String> {
     let paths = resolve_ggml_speech_paths(&app)?;
-    let model = model.unwrap_or_else(|| "turbo".to_string());
+    let model = model.unwrap_or_else(|| ggml_speech::COHERE_COMPONENT.to_string());
     let missing_for_transcription = paths.missing_for_transcription(&model);
     let missing_for_diarization = paths.missing_for_diarization();
     Ok(GgmlSpeechStatus {
@@ -8310,6 +8228,7 @@ fn check_ggml_speech_status(
         missing_for_transcription,
         missing_for_diarization,
         whisper_backend: paths.whisper_backend(),
+        cohere_backend: paths.cohere_backend(),
         nemo_backend: paths.nemo_backend(),
     })
 }
@@ -8551,8 +8470,10 @@ async fn delete_legacy_cuda_data(app: AppHandle) -> Result<Vec<LegacyDataItem>, 
 }
 
 /// セットアップ画面に表示するライセンス本文（`licenses/manual/`）。読めるのはこの一覧だけ。
-const VIEWABLE_LICENSES: &[(&str, &str)] =
-    &[("nemotron", "Nemotron-3-Diarization-OpenMDW-1.1.txt")];
+const VIEWABLE_LICENSES: &[(&str, &str)] = &[
+    ("nemotron", "Nemotron-3-Diarization-OpenMDW-1.1.txt"),
+    ("cohere", "cohere-transcribe-2.0-Apache-2.0.txt"),
+];
 
 #[tauri::command]
 fn read_bundled_license(app: AppHandle, name: String) -> Result<String, String> {
@@ -9012,9 +8933,55 @@ fn sha256_file_hex(path: &Path) -> Result<String, String> {
         .collect())
 }
 
-/// 途中から再開できるダウンロード（curl の `-C -`）。`.part` を残しておけば、回線が切れても
-/// 次のセットアップで続きから取得する。curl が無い Windows では PowerShell で最初から取得する。
-fn spawn_resumable_download(url: &str, part_file: &Path) -> Result<Child, String> {
+type ModelStamp = (PathBuf, u64, std::time::SystemTime);
+static COHERE_VERIFICATION: std::sync::Mutex<Option<(ModelStamp, bool)>> =
+    std::sync::Mutex::new(None);
+
+fn local_model_stamp(path: &Path) -> Option<ModelStamp> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !path.is_absolute() || !metadata.is_file() {
+        return None;
+    }
+    Some((path.to_path_buf(), metadata.len(), metadata.modified().ok()?))
+}
+
+fn cohere_model_known_invalid(path: &Path) -> bool {
+    let Some(stamp) = local_model_stamp(path) else { return false };
+    COHERE_VERIFICATION.try_lock().ok().is_some_and(|verified| {
+        verified.as_ref().is_some_and(|(cached, valid)| cached == &stamp && !valid)
+    })
+}
+
+fn setup_component_ready(root: &Path, component: &str) -> bool {
+    ggml_speech::ggml_models_installed(root, component)
+        && (component != ggml_speech::COHERE_COMPONENT
+            || !cohere_model_known_invalid(&root.join(ggml_speech::COHERE_MODELS_SUBDIR)
+                .join(ggml_speech::COHERE_MODEL_FILE)))
+}
+
+fn validate_cohere_model_once(path: &Path) -> Result<(), String> {
+    let invalid = || "Cohere のモデルを検証できません。セットアップで再取得してください。".to_string();
+    let model = ggml_speech::GGML_MODEL_FILES
+        .iter()
+        .find(|model| model.component == ggml_speech::COHERE_COMPONENT)
+        .ok_or_else(invalid)?;
+    let initial = local_model_stamp(path).filter(|stamp| stamp.1 == model.size).ok_or_else(invalid)?;
+    let mut verified = COHERE_VERIFICATION.lock().map_err(|_| invalid())?;
+    if let Some((cached, valid)) = verified.as_ref() {
+        if cached == &initial {
+            return if *valid { Ok(()) } else { Err(invalid()) };
+        }
+    }
+    let valid = sha256_file_hex(path).map_err(|_| invalid())? == model.sha256;
+    if local_model_stamp(path).as_ref() != Some(&initial) {
+        return Err(invalid());
+    }
+    *verified = Some((initial, valid));
+    if valid { Ok(()) } else { Err(invalid()) }
+}
+
+/// curl の範囲指定で続きから取得する。回線が切れても部分ファイルを残す。
+fn spawn_resumable_download(url: &str, part_file: &Path, resume: bool) -> Result<Child, String> {
     let curl_name = if cfg!(target_os = "windows") {
         windows_system_tool("curl.exe", "curl.exe")
     } else {
@@ -9023,20 +8990,50 @@ fn spawn_resumable_download(url: &str, part_file: &Path) -> Result<Child, String
     let mut curl = Command::new(curl_name);
     apply_windows_no_window(&mut curl);
     apply_host_command_env(&mut curl);
-    curl.args(curl_download_args(url, part_file, true))
-        .stdout(Stdio::null())
+    curl.args(curl_download_args(url, part_file, resume))
+        .args(["--write-out", "%{response_code}"])
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     match curl.spawn() {
         Ok(child) => Ok(child),
-        Err(curl_err) if cfg!(target_os = "windows") => {
-            let _ = fs::remove_file(part_file);
-            spawn_file_download(url, part_file)
-                .map_err(|e| format!("{e}（curl を起動できませんでした: {curl_err}）"))
-        }
         Err(curl_err) => Err(format!(
             "ダウンロードに使う curl を起動できませんでした: {curl_err}。curl をインストールしてから再試行してください。"
         )),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn available_download_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let dir: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut available = 0;
+    // The terminated UTF-16 path and output pointer remain live during the call.
+    let success = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            dir.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut(),
+        )
+    };
+    (success != 0).then_some(available)
+}
+
+#[cfg(target_os = "linux")]
+fn available_download_space(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // statvfs initializes the output on success.
+    unsafe {
+        if libc::statvfs(dir.as_ptr(), info.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let info = info.assume_init();
+        Some((info.f_bavail as u64).saturating_mul(info.f_frsize as u64))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn available_download_space(_dir: &Path) -> Option<u64> {
+    None
 }
 
 
@@ -9055,7 +9052,15 @@ fn download_pinned_file_blocking_with_event(
             )
         })?;
     }
-    let part = dest.with_file_name(format!("{}.part", model.file));
+    let part_name = if model.component == ggml_speech::COHERE_COMPONENT {
+        format!("{}.{}.part", model.file, model.sha256)
+    } else {
+        format!("{}.part", model.file)
+    };
+    let part = dest.with_file_name(part_name);
+    if fs::symlink_metadata(&part).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err(format!("{}の中断ファイルは通常のファイルではありません。", model.label));
+    }
     let part_len = || part.metadata().map(|m| m.len()).unwrap_or(0);
     if part_len() > model.size {
         fs::remove_file(&part).map_err(|e| {
@@ -9076,15 +9081,33 @@ fn download_pinned_file_blocking_with_event(
         part_len(),
         model.size,
     );
-    if part_len() < model.size {
-        let mut child = spawn_resumable_download(model.url, &part).map_err(|e| {
+    let mut resume = part_len() != 0;
+    'download: while part_len() < model.size {
+        if CANCEL_MODEL_SETUP.load(Ordering::Acquire) {
+            return Err("モデルの取得を中止しました。次回は途中から再開できます。".to_string());
+        }
+        let remaining = model.size.saturating_sub(part_len());
+        if let Some(available) = dest.parent().and_then(available_download_space) {
+            if available < remaining {
+                return Err(format!(
+                    "{}の保存先の空き容量が不足しています（残り {remaining} bytes、空き {available} bytes）。",
+                    model.label
+                ));
+            }
+        }
+        let mut child = spawn_resumable_download(model.url, &part, resume).map_err(|e| {
             format!(
-                "{}のダウンロードを開始できませんでした: {e}。curl または PowerShell を利用可能にして再実行してください。",
+                "{}のダウンロードを開始できませんでした: {e}。",
                 model.label
             )
         })?;
         let mut last_emitted = part_len();
         loop {
+            if CANCEL_MODEL_SETUP.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("モデルの取得を中止しました。次回は途中から再開できます。".to_string());
+            }
             match child
                 .try_wait()
                 .map_err(|e| {
@@ -9094,8 +9117,21 @@ fn download_pinned_file_blocking_with_event(
                     )
                 })?
             {
-                Some(status) if status.success() => break,
-                Some(_) => {
+                Some(status) => {
+                    let mut response = String::new();
+                    if let Some(mut stdout) = child.stdout.take() {
+                        let _ = stdout.read_to_string(&mut response);
+                    }
+                    if resume && (status.code() == Some(33) || response == "416") {
+                        fs::remove_file(&part).map_err(|e| {
+                            format!("{}の中断ファイルを削除できませんでした: {e}", model.label)
+                        })?;
+                        resume = false;
+                        continue 'download;
+                    }
+                    if status.success() {
+                        break 'download;
+                    }
                     return Err(format!(
                         "{}の取得が中断されました（通信または配布元の応答エラー）。回線を確認して再実行してください（curl 利用時は .part から再開します）。",
                         model.label
@@ -9151,14 +9187,7 @@ fn download_pinned_file_blocking_with_event(
             model.label
         ));
     }
-    if dest.exists() {
-        fs::remove_file(dest).map_err(|e| {
-            format!(
-                "{}の既存ファイルを置き換えられませんでした: {e}。ファイルを閉じてアクセス権を確認してください。",
-                model.label
-            )
-        })?;
-    }
+    // 同一ディレクトリの rename で置き換える。失敗しても既存モデルを残す。
     fs::rename(&part, dest).map_err(|e| {
         format!(
             "{}を保存先へ配置できませんでした: {e}。空き容量とアクセス権を確認して再実行してください。",
@@ -9175,7 +9204,9 @@ fn download_ggml_model_blocking_with_event(
     progress_event: &str,
 ) -> Result<(), String> {
     let dest = model.path(models_root);
-    if model.is_installed(models_root) {
+    if model.is_installed(models_root)
+        && (model.component != ggml_speech::COHERE_COMPONENT || !cohere_model_known_invalid(&dest))
+    {
         return Ok(());
     }
     let pinned = PinnedDownloadFile {
@@ -9189,7 +9220,7 @@ fn download_ggml_model_blocking_with_event(
     download_pinned_file_blocking_with_event(app, &pinned, &dest, progress_event)
 }
 
-/// 進捗単位（whisper_turbo / diarization）ごとに、Vulkan 版の ggml モデルをまとめて取得する。
+/// コンポーネントに必要な ggml モデルをまとめて取得する。
 fn install_ggml_models_blocking(app: &AppHandle, component: &str) -> Result<(), String> {
     install_ggml_models_blocking_with_event(app, component, "setup_progress")
 }
@@ -9200,10 +9231,14 @@ fn install_ggml_models_blocking_with_event(
     progress_event: &str,
 ) -> Result<(), String> {
     let models_root = resolve_ggml_models_root(app)?;
-    for model in ggml_speech::GGML_MODEL_FILES
+    let mut models = ggml_speech::GGML_MODEL_FILES
         .iter()
         .filter(|m| m.component == component)
-    {
+        .peekable();
+    if models.peek().is_none() {
+        return Err("このモデルの取得には対応していません。".to_string());
+    }
+    for model in models {
         download_ggml_model_blocking_with_event(app, model, &models_root, progress_event)?;
     }
     Ok(())
@@ -9267,19 +9302,22 @@ fn run_full_setup_blocking(app: AppHandle, hf_token: Option<String>) -> Result<b
     Ok(run_ggml_model_setup_blocking(&app))
 }
 
-/// Vulkan 版: whisper.cpp のモデルと VAD、Nemotron を取得する（トークン不要・SHA-256 検証）。
+/// Full 版の Cohere と Nemotron を取得する（トークン不要・SHA-256 検証）。
 fn run_ggml_model_setup_blocking(app: &AppHandle) -> bool {
     let mut all_ok = true;
     let models_root = match resolve_ggml_models_root(app) {
         Ok(root) => root,
         Err(e) => {
-            emit_setup_progress(app, "whisper_turbo", "error", &format!("エラー: {e}"));
+            emit_setup_progress(app, ggml_speech::COHERE_COMPONENT, "error", &format!("エラー: {e}"));
             emit_setup_progress(app, "diarization", "error", &format!("エラー: {e}"));
             return false;
         }
     };
-    for component in ["whisper_turbo", "diarization"] {
-        if ggml_speech::ggml_models_installed(&models_root, component) {
+    for component in [ggml_speech::COHERE_COMPONENT, "diarization"] {
+        if CANCEL_MODEL_SETUP.load(Ordering::Acquire) {
+            return false;
+        }
+        if setup_component_ready(&models_root, component) {
             emit_setup_progress(app, component, "skipped", "インストール済みです");
             continue;
         }
@@ -9297,9 +9335,13 @@ fn run_ggml_model_setup_blocking(app: &AppHandle) -> bool {
 
 #[tauri::command]
 async fn run_full_setup(app: AppHandle, hf_token: Option<String>) -> Result<bool, String> {
-    let _run_guard = TaskRunGuard::try_acquire(&SETUP_ACTIVE)
+    let guard = TaskRunGuard::try_acquire(&SETUP_ACTIVE)
         .ok_or_else(|| "セットアップは既に実行中です。完了するまでお待ちください。".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || run_full_setup_blocking(app, hf_token))
+    CANCEL_MODEL_SETUP.store(false, Ordering::Release);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        run_full_setup_blocking(app, hf_token)
+    })
         .await
         .map_err(|e| format!("セットアップタスクの実行に失敗しました: {e}"))?
 }
@@ -9432,7 +9474,8 @@ pub fn run() {
             get_dev_demo_data_dir,
             dev_delete_downloaded_models,
             check_all_setup_status,
-            run_full_setup
+            run_full_setup,
+            cancel_model_setup
         ])
         .build(context)
         .expect("error while building tauri application")

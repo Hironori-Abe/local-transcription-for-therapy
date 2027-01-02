@@ -86,21 +86,21 @@ test('general app settings preserve unrecognized language and proofread defaults
 test('Cohere exposes its published languages and old settings keep their codes', () => {
   assert.deepEqual(
     TRANSCRIPTION_LANGUAGE_OPTIONS.map(({ value }) => value).sort(),
-    ['ar', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh']
+    ['ar', 'auto', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh']
   );
-  assert.equal(VOICE_INPUT_LANGUAGE_OPTIONS.length, 24);
-  assert.ok(TRANSCRIPTION_LANGUAGE_OPTIONS.slice(0, 3).every(({ diarizationSupported }) => diarizationSupported));
-  assert.ok(TRANSCRIPTION_LANGUAGE_OPTIONS.slice(3).every(({ diarizationSupported, label }) =>
-    !diarizationSupported && label.endsWith('（話者分離非対応）')
+  assert.deepEqual(
+    VOICE_INPUT_LANGUAGE_OPTIONS.map(({ value }) => value),
+    TRANSCRIPTION_LANGUAGE_OPTIONS.map(({ value }) => value)
+  );
+  assert.ok(VOICE_INPUT_LANGUAGE_OPTIONS.every(({ value, label }) =>
+    isSupportedTranscriptionLanguage(value) && !label.includes('話者分離')
   ));
 
-  const unsupported = VOICE_INPUT_LANGUAGE_OPTIONS.filter(({ value }) => !isSupportedTranscriptionLanguage(value));
-  assert.equal(unsupported.length, 13);
-  for (const language of [...TRANSCRIPTION_LANGUAGE_OPTIONS, ...unsupported]) {
+  for (const code of [...TRANSCRIPTION_LANGUAGE_OPTIONS.map(({ value }) => value), 'hi', 'ru']) {
     assert.equal(
-      resolveGeneralAppSettingsValue({ transcription: { language: ` ${language.value.toUpperCase()} ` } }, options)
+      resolveGeneralAppSettingsValue({ transcription: { language: ` ${code.toUpperCase()} ` } }, options)
         .transcriptionLanguage,
-      language.value
+      code
     );
   }
 });

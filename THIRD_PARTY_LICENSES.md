@@ -26,8 +26,7 @@
 | コンポーネント | 用途 | ライセンス | 義務 / 注意 |
 |---|---|---|---|
 | **Google Brotli 1.1.1**（Linux AppImage の `libbrotlicommon` / `libbrotlidec` / `libbrotlienc`） | WebKitGTK / libsoup / フォント処理の依存ライブラリ | **MIT** | CVE-2026-111497 修正版を固定ソース・SHA-256 検証付きでビルド。`licenses/manual/Brotli-LICENSE.txt` に本文。Rust の `brotli` とは別実装 |
-| **transcribe.cpp / ggml**（`resources/speech-engines/cohere/`。Full 版） | ファイル文字起こし | **MIT**（handy-computer/transcribe.cpp） | 固定 commit のソースビルド（Vulkan 版）。`LICENSE-transcribe.cpp.txt` を同梱 |
-| **whisper.cpp / ggml**（`resources/speech-engines/whisper/`。Full 版・Editor 版） | マイク入力 | **MIT** (ggml-org/whisper.cpp) | 固定 commit のソースビルド（Vulkan 版）。`LICENSE-whisper.cpp.txt` を同梱 |
+| **transcribe.cpp / ggml**（`resources/speech-engines/cohere/`。Full 版・Editor 版） | ファイル文字起こし（Full 版）とマイク入力 | **MIT**（handy-computer/transcribe.cpp） | 固定 commit のソースビルド（Vulkan 版）。`LICENSE-transcribe.cpp.txt` を同梱 |
 | **NeMo-Speech.cpp**（`resources/speech-engines/nemo/`。Full 版のみ） | 話者分離 | **Apache-2.0**（NVIDIA 著作分）＋ sentencepiece（Apache-2.0、静的リンク） | 固定 commit のソースビルド（Vulkan 版）。`LICENSE` / `NOTICE` / `THIRD_PARTY_NOTICES.md` を同梱。sentencepiece は `licenses/manual/sentencepiece-LICENSE.txt` |
 | **Vulkan Loader**（`resources/speech-engines/vulkan-loader/vulkan-1.dll`（Windows）/ `libvulkan.so.1`（Linux）） | GPU ドライバー・ローダーが無い PC で ggml エンジンを CPU 実行で起動するためのローダー | **Apache-2.0**（Khronos Group / LunarG。Windows は LunarG Vulkan Runtime 再頒布物、Linux は Ubuntu 24.04 の `libvulkan1` パッケージの実体） | `LICENSE-Vulkan-Loader.txt`（Linux は `/usr/share/doc/libvulkan1/copyright`）と `BUILD_INFO.txt`（版・取得元）を同梱。Windows は System32 に `vulkan-1.dll` が無い場合だけ PATH 経由、Linux はホストに `libvulkan.so.1` が無い場合だけ `LD_LIBRARY_PATH` 経由で使う（エンジンの隣には置かない） |
 | **Microsoft VC++ ランタイム**（各エンジン実行ファイルの隣） | C/C++ 実行時 | Visual Studio の再頒布可能ファイル（Distributable Code） | VS Build Tools の `VC\Redist\MSVC` から、変更せずにアプリローカル配置 |
@@ -79,9 +78,9 @@
 
 | モデル | ライセンス | 義務 / 注意 |
 |---|---|---|
-| **Cohere Transcribe 2.0 2B Q8_0（GGUF 変換版）**（`handy-computer/cohere-transcribe-2.0-gguf`。Full 版） | **Apache-2.0**（Cohere / Cohere Labs） | 固定 revision・SHA-256 で取得。本文は `licenses/manual/cohere-transcribe-2.0-Apache-2.0.txt` に収録し、セットアップ画面から表示 |
-| **Whisper large-v3-turbo（ggml 変換版）**（`ggerganov/whisper.cpp`） | MIT（OpenAI Whisper 由来） | 音声入力パック用。固定 revision・SHA-256 で取得 |
-| **Silero VAD v6.2.0（ggml 変換版）**（`ggml-org/whisper-vad`） | **MIT**（Silero Team） | 本文は `licenses/manual/silero-vad-LICENSE.txt` |
+| **Cohere Transcribe 2.0 2B Q8_0（GGUF 変換版）**（`handy-computer/cohere-transcribe-2.0-gguf`。Full 版・Editor 版） | **Apache-2.0**（Cohere / Cohere Labs） | 固定 revision・SHA-256 で取得。本文は `licenses/manual/cohere-transcribe-2.0-Apache-2.0.txt` に収録 |
+| **Whisper large-v3-turbo（ggml 変換版）**（`ggerganov/whisper.cpp`） | MIT（OpenAI Whisper 由来） | 旧版の音声入力パック |
+| **Silero VAD v6.2.0（ggml 変換版）**（`ggml-org/whisper-vad`） | **MIT**（Silero Team） | 旧版の音声入力パック。本文は `licenses/manual/silero-vad-LICENSE.txt` |
 | 🟡 **Nemotron-3-Diarization**（`nvidia/Nemotron-3-Diarization`。Full 版のみ） | **OpenMDW-1.1** | 商用利用・改変・再配布可。再配布時はライセンス文と帰属表示を残す。特許・著作権訴訟を起こすと権利が終了する条項あり。アプリには同梱せずダウンロードするが、本文を `licenses/manual/Nemotron-3-Diarization-OpenMDW-1.1.txt` に置き、セットアップ画面から表示できる |
 
 ---
@@ -128,7 +127,7 @@
 - [x] アプリ本体の `LICENSE` を決定・追加（Apache-2.0 / 著作権=合同会社学幸社）
 - [x] 同梱 ffmpeg を LGPL ビルドとし、`LICENSE.txt` / `FFMPEG_BUILD_INFO.txt` を同梱
 - [x] Nemotron-3-Diarization（OpenMDW-1.1）・Silero VAD（MIT）の本文を `licenses/manual/` に配置
-- [x] whisper.cpp / NeMo-Speech.cpp / Vulkan Loader のライセンス文書をエンジンの隣に同梱
+- [x] transcribe.cpp / NeMo-Speech.cpp / Vulkan Loader のライセンス文書をエンジンの隣に同梱
 - [x] 本ファイルと `licenses/` をインストーラー同梱物に追加（Tauri resources）
 - [ ] リリースビルド時に `collect_licenses.py --no-python` を再生成し、「不明」ゼロ（または manual/ でカバー済み）を確認
 - [ ] Linux ビルド（未検証）で、GStreamer 構成・`libgomp` と、ICD を同梱せず libvulkan がフォールバック用ローダー1ファイルだけであることを再確認し、`libgomp` のライセンス本文が配布物に含まれることを確認

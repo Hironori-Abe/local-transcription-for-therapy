@@ -12,8 +12,8 @@ for %%I in ("%~dp0..") do set "PROJECT_ROOT=%%~fI"
 if /I "%~1"=="--no-hold" set "HOLD_ON_EXIT=0"
 if /I "%~2"=="--trace" echo on
 
-REM Full edition (Vulkan: NVIDIA / AMD / Intel, CPU without a GPU) uses src-tauri\tauri.conf.json as is.
-set "BUILD_CONFIG="
+REM Full edition uses the Windows resource list in tauri.windows.override.json.
+set "BUILD_CONFIG=tauri.windows.override.json"
 set "BUILD_LINE=Full (Vulkan)"
 set "BUILD_VARIANT=full"
 set "BUILD_OPTION="
@@ -81,12 +81,12 @@ echo.
 if /I "%BUILD_VARIANT%"=="editor" goto :describe_editor
 echo Included in installer:
 echo   - App executable (lott.exe)
-echo   - transcribe.cpp / NeMo-Speech.cpp / whisper.cpp Vulkan builds (resources/speech-engines/)
+echo   - transcribe.cpp / NeMo-Speech.cpp Vulkan builds (resources/speech-engines/)
 echo   - LGPL FFmpeg CLI (resources/ffmpeg/)
 echo   - Third-party license texts (licenses/)
 echo.
 echo Not included (downloaded after install via setup UI, no token required):
-echo   - Whisper large-v3-turbo ggml model + Silero VAD
+echo   - Cohere Transcribe 2.0 2B Q8_0 model
 echo   - Nemotron-3-Diarization model
 echo.
 goto :after_describe
@@ -94,12 +94,12 @@ goto :after_describe
 :describe_editor
 echo Included in installer:
 echo   - Editor executable (lott.exe)
-echo   - whisper.cpp Vulkan engine only (resources/speech-engines/whisper/)
-echo   - whisper.cpp / ggml license and build information
+echo   - transcribe.cpp engine for local GPU or CPU voice input (resources/speech-engines/cohere/)
+echo   - transcribe.cpp / ggml license and build information
 echo   - Third-party license texts (licenses/)
 echo.
 echo Not included (downloaded after install via the settings UI):
-echo   - Whisper large-v3-turbo model + Silero VAD (about 1.6 GB)
+echo   - Cohere Transcribe 2.0 2B Q8_0 model (about 2.35 GB)
 echo   - NeMo-Speech.cpp / Nemotron and FFmpeg
 echo.
 
@@ -150,8 +150,8 @@ echo.
 :: --- Speech engines / build-only Python ---
 :: Python はアプリに同梱しない。下の ffmpeg 取得・ライセンス収集・成果物整理だけに使う
 :: （prepare-vulkan-bundle-windows.ps1 の $BuildPythonDir と同じパス）
-if /I "%BUILD_VARIANT%"=="editor" goto :prepare_editor_whisper_bundle
-echo [INFO] Preparing speech engines (transcribe.cpp / NeMo-Speech.cpp / whisper.cpp, build-only Python)...
+if /I "%BUILD_VARIANT%"=="editor" goto :prepare_editor_cohere_bundle
+echo [INFO] Preparing speech engines (transcribe.cpp / NeMo-Speech.cpp, build-only Python)...
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1
 if errorlevel 1 (
   echo [ERROR] Failed to prepare the speech engines.
@@ -159,11 +159,11 @@ if errorlevel 1 (
 )
 goto :after_engine_bundle
 
-:prepare_editor_whisper_bundle
-echo [INFO] Preparing Editor bundle (whisper.cpp Vulkan engine, build-only Python)...
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1 -WhisperOnly
+:prepare_editor_cohere_bundle
+echo [INFO] Preparing Editor bundle (transcribe.cpp engine, build-only Python)...
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1 -Editor
 if errorlevel 1 (
-  echo [ERROR] Failed to prepare the Editor whisper bundle.
+  echo [ERROR] Failed to prepare the Editor Cohere bundle.
   goto :hold_error
 )
 

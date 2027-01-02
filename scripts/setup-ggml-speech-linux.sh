@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# ggml 音声エンジン（whisper.cpp + NeMo-Speech.cpp / Nemotron-3-Diarization）を開発環境へ準備する。
+# Cohere と Nemotron の音声エンジン・モデルを開発環境へ準備する。
 #
 #   bash scripts/setup-ggml-speech-linux.sh [--backend vulkan|cpu] [--engines-dir DIR] [--skip-build] [--skip-models] [--skip-nemo] [--finalize-only]
 #
 # - 固定 commit からソースビルドし、既定では python_sidecar/speech-engines/<engine>/ へ配置する
 #   （--engines-dir でリリースビルド用の src-tauri/resources/speech-engines などへ変更できる）
-# - --skip-nemo: NeMo-Speech.cpp のビルドと Nemotron モデル取得を省く（Editor 版は whisper.cpp のみ）
+# - --skip-nemo: NeMo-Speech.cpp のビルドと Nemotron モデル取得を省く（Editor 版は Cohere のみ）
 # - --finalize-only: 配置済みエンジンの RUNPATH・libgomp・ライセンスを補修する（ビルド・モデル取得なし）
 # - モデルは固定 revision から取得し、SHA-256 を検証して python_sidecar/models/ へ配置する
 # - ネットワークを使うのはこのセットアップ時だけ。アプリの実行時は通信しない
@@ -44,8 +44,6 @@ LOGS="$WORK/logs"
 JOBS="${JOBS:-$(nproc)}"
 
 # ---- 固定バージョン ----------------------------------------------------------
-WHISPER_CPP_REPO="https://github.com/ggml-org/whisper.cpp.git"
-WHISPER_CPP_COMMIT="d09f61a708f3487afa956ff578e60eae5e7a233c"
 NEMO_SPEECH_REPO="https://github.com/NVIDIA/NeMo-Speech.cpp.git"
 NEMO_SPEECH_COMMIT="97a15afa5caa9bce5baaa86c1184103877af4101"
 SPIRV_HEADERS_REPO="https://github.com/KhronosGroup/SPIRV-Headers.git"
@@ -56,8 +54,6 @@ SENTENCEPIECE_COMMIT="31646a467d2051eb904e0b45de3a73e91fe1c1e3" # v0.2.1
 # 形式: 配置先相対パス|URL|SHA-256
 MODELS=(
   "cohere-transcribe-2.0/cohere-transcribe-2.0-Q8_0.gguf|https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf|5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca"
-  "whisper-ggml/ggml-large-v3-turbo.bin|https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin|1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
-  "whisper-ggml/ggml-silero-v6.2.0.bin|https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin|2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
   "nemotron-3-diarization/Nemotron-3-Diarization.q8_0.gguf|https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/f667ed73aee57d40cc39428eb768b4fd87a0a29e/Nemotron-3-Diarization.q8_0.gguf|08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1"
 )
 
@@ -193,24 +189,6 @@ finalize_existing_engine() { # engine executable
   log "補修完了: $1（RUNPATH・libgomp・ライセンス検査済み）"
 }
 
-build_whisper() {
-  checkout whisper.cpp "$WHISPER_CPP_REPO" "$WHISPER_CPP_COMMIT"
-  local build="$WORK/build/whisper-$BACKEND" gpu=OFF
-  [ "$BACKEND" = "vulkan" ] && gpu=ON
-  log "ビルド: whisper.cpp（$BACKEND、静的リンク）"
-  cmake -S "$WORK/src/whisper.cpp" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DBUILD_SHARED_LIBS=OFF -DGGML_VULKAN="$gpu" -DGGML_NATIVE=OFF \
-    -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF >"$LOGS/whisper.log" 2>&1
-  cmake --build "$build" -j "$JOBS" --target whisper-cli >>"$LOGS/whisper.log" 2>&1
-  local dest="$ENGINES_DIR/whisper"
-  rm -rf "$dest.tmp" && mkdir -p "$dest.tmp/bin"
-  cp "$build/bin/whisper-cli" "$dest.tmp/bin/"
-  finalize_engine_bin "$dest.tmp/bin"
-  cp "$WORK/src/whisper.cpp/LICENSE" "$dest.tmp/LICENSE-whisper.cpp.txt"
-  printf 'whisper.cpp %s\nbackend %s\n' "$WHISPER_CPP_COMMIT" "$BACKEND" >"$dest.tmp/BUILD_INFO.txt"
-  rm -rf "$dest" && mv "$dest.tmp" "$dest"
-}
-
 build_cohere() {
   local commit=fcdf11ce393741db1bf7a84c9d3b6d74c6684866
   local src="$WORK/src/transcribe.cpp" build="$WORK/build/cohere-$BACKEND"
@@ -256,7 +234,7 @@ build_nemo() {
 download_models() {
   for entry in "${MODELS[@]}"; do
     IFS='|' read -r rel url sha <<<"$entry"
-    if [ "$SKIP_NEMO" -eq 1 ] && [[ "$rel" == nemotron-* || "$rel" == cohere-* ]]; then continue; fi
+    if [ "$SKIP_NEMO" -eq 1 ] && [[ "$rel" == nemotron-* ]]; then continue; fi
     local path="$MODELS_DIR/$rel"
     if [ -f "$path" ] && echo "$sha  $path" | sha256sum -c --status; then
       log "取得済み: $rel"
@@ -290,9 +268,8 @@ if [ "$SKIP_BUILD" -eq 0 ] || [ "$FINALIZE_ONLY" -eq 1 ]; then
   need ldd
 fi
 if [ "$FINALIZE_ONLY" -eq 1 ]; then
-  finalize_existing_engine whisper whisper-cli
+  finalize_existing_engine cohere lott-cohere
   [ "$SKIP_NEMO" -eq 1 ] || finalize_existing_engine nemo nemo-speech
-  [ "$SKIP_NEMO" -eq 1 ] || finalize_existing_engine cohere lott-cohere
   log "補修完了（ビルド・モデル取得なし）"
   exit 0
 fi
@@ -306,18 +283,16 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
   # ggml-vulkan は spirv/unified1/spirv.hpp を include パスから直接読む
   export CPLUS_INCLUDE_PATH="$PREFIX/include${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
   build_deps
-  build_whisper
+  build_cohere
   [ "$SKIP_NEMO" -eq 1 ] || build_nemo
-  [ "$SKIP_NEMO" -eq 1 ] || build_cohere
 fi
 [ "$SKIP_MODELS" -eq 0 ] && download_models
 
 log "完了"
-log "  whisper-cli : $ENGINES_DIR/whisper/bin/whisper-cli"
+log "  lott-cohere : $ENGINES_DIR/cohere/bin/lott-cohere"
+log "  models      : $MODELS_DIR/cohere-transcribe-2.0/"
 if [ "$SKIP_NEMO" -eq 0 ]; then
   log "  nemo-speech : $ENGINES_DIR/nemo/bin/nemo-speech"
-  log "  models      : $MODELS_DIR/whisper-ggml/, $MODELS_DIR/nemotron-3-diarization/"
-else
-  log "  models      : $MODELS_DIR/whisper-ggml/"
+  log "  models      : $MODELS_DIR/nemotron-3-diarization/"
 fi
 log "ビルドログ: $LOGS"

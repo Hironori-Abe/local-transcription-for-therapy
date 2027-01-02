@@ -19,13 +19,9 @@ The following attributions are highlighted here as required by their
 respective licenses. This list is informational and does not modify the
 Apache License under which this product is released.
 
-* File transcription engine
+* File transcription and microphone input engine
     transcribe.cpp (MIT), by the transcribe.cpp authors, with ggml (MIT).
     https://github.com/handy-computer/transcribe.cpp
-
-* Microphone input engine
-    whisper.cpp and ggml (MIT), by ggml-org / Georgi Gerganov and
-    contributors. https://github.com/ggml-org/whisper.cpp
 
 * Speaker-diarization engine
     NeMo-Speech.cpp (Apache-2.0), by NVIDIA, statically linked with
@@ -33,17 +29,17 @@ Apache License under which this product is released.
     THIRD_PARTY_NOTICES.md are bundled with the engine.
     https://github.com/NVIDIA/NeMo-Speech.cpp
 
-* Speech recognition model (downloaded at first setup)
+* Speech recognition model for file transcription and microphone input
     Cohere Transcribe 2.0 2B (Apache-2.0), by Cohere and Cohere Labs.
     The Q8_0 GGUF conversion is distributed by handy-computer.
     https://huggingface.co/CohereLabs/cohere-transcribe-2.0
     https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf
 
-* Optional microphone input model
+* Legacy microphone input model (previous releases)
     OpenAI Whisper large-v3-turbo (MIT), ggml conversion distributed via
     ggerganov/whisper.cpp.
 
-* Optional microphone input voice activity detection model
+* Legacy microphone input voice activity detection model (previous releases)
     Silero VAD v6.2.0 (MIT, Silero Team), ggml conversion distributed via
     ggml-org/whisper-vad.
 

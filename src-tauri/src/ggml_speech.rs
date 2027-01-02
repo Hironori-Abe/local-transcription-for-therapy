@@ -1,16 +1,15 @@
-//! ggml 音声エンジン（whisper.cpp による文字起こし / NeMo-Speech.cpp + Nemotron-3-Diarization
-//! による話者分離）のうち、AppHandle に依存しない処理をまとめる。
-//!
-//! 出力は既存の Python サイドカー（transcribe_cli.py / diarize_cli.py）と同じ JSON 形式に揃え、
-//! 呼び出し側（lib.rs）の後続処理（話者割り当て・エラー処理・フロント表示）をそのまま使えるようにする。
-//! 設計は docs/ggml-speech-engine-design.md を参照。
+//! AppHandle に依存しない Cohere・Nemotron の実行準備と話者割り当て。
+//! Whisper の実行・出力変換は旧版との比較用テストでのみ使う。
 
+#[cfg(test)]
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
+#[cfg(test)]
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::OnceLock;
 
 pub(crate) const WHISPER_MODELS_SUBDIR: &str = "whisper-ggml";
@@ -31,7 +30,7 @@ pub(crate) fn normalize_asr_language(value: Option<&str>) -> Result<String, Stri
         .filter(|value| !value.is_empty())
         .unwrap_or("ja")
         .to_ascii_lowercase();
-    if ASR_SUPPORTED_LANGUAGES.contains(&value.as_str()) {
+    if value == "auto" || ASR_SUPPORTED_LANGUAGES.contains(&value.as_str()) {
         Ok(value)
     } else {
         Err(
@@ -117,9 +116,13 @@ pub(crate) fn ggml_models_installed(models_root: &Path, component: &str) -> bool
 
 /// VAD はアプリ既定（faster-whisper の vad_parameters）と同じ値を明示する。
 /// whisper.cpp の既定値（speech_pad 30ms など）は faster-whisper と異なるため省略しない。
+#[cfg(test)]
 const VAD_THRESHOLD: &str = "0.5";
+#[cfg(test)]
 const VAD_MIN_SPEECH_MS: &str = "200";
+#[cfg(test)]
 const VAD_MIN_SILENCE_MS: &str = "800";
+#[cfg(test)]
 const VAD_SPEECH_PAD_MS: &str = "400";
 
 /// 探索幅（beam / best-of）。transcribe_cli.py の通常時と同じ 3 に固定する。
@@ -127,7 +130,8 @@ const VAD_SPEECH_PAD_MS: &str = "400";
 /// さらに whisper.cpp の貪欲探索（1）は、窓の途中で単独タイムスタンプを出して終わると
 /// Whisper の仕様どおり 30 秒の窓を丸ごと進めるため、発話が欠落することがある
 /// （10分音声の冒頭 1.9〜30.6 秒が消えるのを確認。beam 3 では起きない）。
-pub(crate) const WHISPER_BEAM_SIZE: u32 = 3;
+#[cfg(test)]
+const WHISPER_BEAM_SIZE: u32 = 3;
 
 /// フィラー・相づちを残すための初期プロンプト（毎回の 30 秒窓に付ける）。
 /// Whisper は既定でフィラーを省きやすいため、話し言葉の例文で書き起こし方を寄せる。
@@ -135,14 +139,17 @@ pub(crate) const WHISPER_BEAM_SIZE: u32 = 3;
 /// 出力へ紛れ込むおそれがある（頻出語を入れた検証で「辛いもの」→「自傷」の誤認識を確認）。
 /// 検証: demo_data/ggml-poc/README.md「初期プロンプトとフィラーの検証」
 /// （公開書き起こしに対しフィラー再現 19%→68%、文字誤り率 18.6%→16.5%）。
-pub(crate) const FILLER_PROMPT: &str = "以下は日本語の会話です。 えーとですね、そのー、なんか最近ちょっとバタバタしてて。まー、どうしようかなって思ってて。うーん。あのー、まあ、そうですね、なるほど、うん。";
+#[cfg(test)]
+const FILLER_PROMPT: &str = "以下は日本語の会話です。 えーとですね、そのー、なんか最近ちょっとバタバタしてて。まー、どうしようかなって思ってて。うーん。あのー、まあ、そうですね、なるほど、うん。";
 /// whisper.cpp のトークナイザで数えた FILLER_PROMPT のトークン数（プロンプトを変えたら数え直す:
 /// `whisper-cli ... --prompt "<文>" --carry-initial-prompt -mc 3` の警告に表示される）。
 /// `-mc` をこの値 + 1 にすると、例文だけを毎回付け、直前テキストは引き継がない
 /// （引き継ぎは雪崩型ハルシネーションの原因になるため、アプリでは常に切っている）。
-pub(crate) const FILLER_PROMPT_TOKENS: u32 = 55;
+#[cfg(test)]
+const FILLER_PROMPT_TOKENS: u32 = 55;
 
-pub(crate) fn uses_filler_prompt(language: &str, keep_fillers: bool) -> bool {
+#[cfg(test)]
+fn uses_filler_prompt(language: &str, keep_fillers: bool) -> bool {
     keep_fillers && language.eq_ignore_ascii_case("ja")
 }
 
@@ -187,7 +194,8 @@ pub(crate) fn parse_build_backend(text: &str) -> Option<&'static str> {
 }
 
 /// UI のモデル名を ggml モデルファイル名へ対応付ける。
-pub(crate) fn whisper_model_file(model: &str) -> Option<&'static str> {
+#[cfg(test)]
+fn whisper_model_file(model: &str) -> Option<&'static str> {
     match model.trim().to_ascii_lowercase().as_str() {
         "turbo" | "large-v3-turbo" => Some("ggml-large-v3-turbo.bin"),
         "large-v3" => Some("ggml-large-v3.bin"),
@@ -200,36 +208,42 @@ pub(crate) fn whisper_model_file(model: &str) -> Option<&'static str> {
 pub(crate) struct GgmlSpeechPaths {
     pub cohere_cli: PathBuf,
     pub cohere_model: PathBuf,
+    #[cfg(test)]
     pub whisper_cli: PathBuf,
-    pub vad_model: PathBuf,
-    pub whisper_models_dir: PathBuf,
+    #[cfg(test)]
+    vad_model: PathBuf,
+    #[cfg(test)]
+    whisper_models_dir: PathBuf,
     pub nemo_speech: PathBuf,
     pub diar_model: PathBuf,
 }
 
 impl GgmlSpeechPaths {
     /// `engines_root` / `models_root` から既定の配置を組み立てる。
-    /// 環境変数（LOTT_WHISPER_CPP_BIN / LOTT_NEMO_SPEECH_BIN / LOTT_GGML_WHISPER_MODELS_DIR /
-    /// LOTT_NEMOTRON_DIAR_MODEL）があればそちらを優先する（デバッグビルドのみ）。
+    /// Cohere・NeMo の配置はデバッグビルドで環境変数から上書きできる。
     pub(crate) fn resolve(engines_root: &Path, models_root: &Path) -> Self {
         let from_env = |key: &str| {
             crate::privacy_guard::development_override(cfg!(debug_assertions), || env::var_os(key))
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
+        #[cfg(test)]
         let whisper_models_dir = from_env("LOTT_GGML_WHISPER_MODELS_DIR")
             .unwrap_or_else(|| models_root.join(WHISPER_MODELS_SUBDIR));
         Self {
             cohere_cli: from_env("LOTT_COHERE_CPP_BIN")
                 .unwrap_or_else(|| engines_root.join("cohere").join("bin").join(exe_name("lott-cohere"))),
             cohere_model: models_root.join(COHERE_MODELS_SUBDIR).join(COHERE_MODEL_FILE),
+            #[cfg(test)]
             whisper_cli: from_env("LOTT_WHISPER_CPP_BIN").unwrap_or_else(|| {
                 engines_root
                     .join("whisper")
                     .join("bin")
                     .join(exe_name("whisper-cli"))
             }),
+            #[cfg(test)]
             vad_model: whisper_models_dir.join(VAD_MODEL_FILE),
+            #[cfg(test)]
             whisper_models_dir,
             nemo_speech: from_env("LOTT_NEMO_SPEECH_BIN").unwrap_or_else(|| {
                 engines_root
@@ -242,7 +256,8 @@ impl GgmlSpeechPaths {
         }
     }
 
-    pub(crate) fn whisper_model(&self, model: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    fn whisper_model(&self, model: &str) -> Option<PathBuf> {
         whisper_model_file(model).map(|f| self.whisper_models_dir.join(f))
     }
 
@@ -261,11 +276,22 @@ impl GgmlSpeechPaths {
         missing
     }
 
+    /// Engines required to open the Full edition's transcription screen.
+    /// Models are checked independently by the setup screen.
+    pub(crate) fn missing_runtime_engines(&self) -> Vec<&Path> {
+        [&self.cohere_cli, &self.nemo_speech]
+            .into_iter()
+            .map(PathBuf::as_path)
+            .filter(|path| !path.is_file())
+            .collect()
+    }
+
     pub(crate) fn cohere_backend(&self) -> Option<&'static str> {
         engine_backend(&self.cohere_cli)
     }
 
-    pub(crate) fn missing_for_whisper(&self, model: &str) -> Vec<String> {
+    #[cfg(test)]
+    fn missing_for_whisper(&self, model: &str) -> Vec<String> {
         let mut missing = Vec::new();
         if !self.whisper_cli.is_file() {
             missing.push(format!("whisper-cli: {}", self.whisper_cli.display()));
@@ -279,11 +305,6 @@ impl GgmlSpeechPaths {
             missing.push(format!("VAD モデル: {}", self.vad_model.display()));
         }
         missing
-    }
-
-    /// whisper-cli のビルド種別（"vulkan" / "cuda" / "cpu"。不明なら None）。
-    pub(crate) fn whisper_backend(&self) -> Option<&'static str> {
-        engine_backend(&self.whisper_cli)
     }
 
     /// nemo-speech のビルド種別（"vulkan" / "cuda" / "cpu"。不明なら None）。
@@ -305,8 +326,9 @@ impl GgmlSpeechPaths {
 }
 
 /// whisper-cli に渡す引数を組み立てる（入力 WAV と出力先は一時ディレクトリ内の中立な名前）。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn whisper_cli_args(
+fn whisper_cli_args(
     model_path: &Path,
     vad_model_path: &Path,
     wav_path: &Path,
@@ -382,7 +404,8 @@ pub(crate) fn whisper_cli_args(
 /// 日本語を含むモデルパスも開けない。応答ファイルの中身はバイト列のまま（UTF-8）で読まれる。
 /// なお音声と出力先は UTF-8 のパスを扱えない（ANSI の fopen / ofstream）ため、
 /// 呼び出し側で作業ディレクトリからの ASCII のファイル名だけを渡すこと。
-pub(crate) fn whisper_response_file(args: &[OsString]) -> Result<String, String> {
+#[cfg(test)]
+fn whisper_response_file(args: &[OsString]) -> Result<String, String> {
     let mut out = String::new();
     for arg in args {
         let s = arg
@@ -400,7 +423,8 @@ pub(crate) fn whisper_response_file(args: &[OsString]) -> Result<String, String>
 }
 
 /// whisper-cli の `-pp` 出力（`...: progress =  42%`）から進捗率を取り出す。
-pub(crate) fn parse_whisper_progress(line: &str) -> Option<u32> {
+#[cfg(test)]
+fn parse_whisper_progress(line: &str) -> Option<u32> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"progress\s*=\s*(\d{1,3})%").expect("valid regex"));
     re.captures(line)
@@ -411,7 +435,8 @@ pub(crate) fn parse_whisper_progress(line: &str) -> Option<u32> {
 
 /// whisper-cli の JSON（`-oj`）を transcribe_cli.py と同じ `segments` / `text` へ変換する。
 /// 明らかなハルシネーションの行は transcribe_cli.py と同じ基準で除外する。
-pub(crate) fn convert_whisper_output(
+#[cfg(test)]
+fn convert_whisper_output(
     output: &Value,
     language: &str,
     with_words: bool,
@@ -465,6 +490,7 @@ pub(crate) fn convert_whisper_output(
 /// そのためセグメント内でトークン時刻を [start, end] へ線形に写像し直す。
 /// トークンをつないだ文字列がセグメントのテキストと一致しない場合（漢字がバイト断片の
 /// トークンに分かれて文字化けした場合など）は空を返し、そのセグメントは分割しない。
+#[cfg(test)]
 fn segment_words(item: &Value, segment_text: &str, start: f64, end: f64) -> Vec<Value> {
     let Some(tokens) = item.get("tokens").and_then(Value::as_array) else {
         return Vec::new();
@@ -632,6 +658,16 @@ pub(crate) fn split_segments_by_speaker(
         }
 
         if cohere {
+            // Japanese alignment units can end inside a word. Assign speakers
+            // to the complete rows prepared by cohere_output.
+            if matches!(seg["cohereLanguage"].as_str(), Some("ja" | "auto")) {
+                let mut kept = seg.clone();
+                kept["speaker"] = speaker_for_span(start, end.max(start + 0.02), &diar)
+                    .map(Value::String)
+                    .unwrap_or(Value::Null);
+                out.push(kept);
+                continue;
+            }
             // Preserve spaces and other original text when slicing at a speaker change.
             let mut groups: Vec<(Option<String>, Vec<TimedWord>)> = Vec::new();
             for word in words {
@@ -757,7 +793,8 @@ fn merge_short_rows(rows: Vec<Value>) -> Vec<Value> {
 }
 
 /// transcribe_cli.py `_is_likely_hallucination` の移植。language=ja のときだけ判定する。
-pub(crate) fn is_likely_hallucination(text: &str, language: &str, duration: f64) -> bool {
+#[cfg(test)]
+fn is_likely_hallucination(text: &str, language: &str, duration: f64) -> bool {
     if language != "ja" {
         return false;
     }
@@ -974,14 +1011,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn japanese_cohere_keeps_whole_words_and_separate_replies() {
+        let segments = vec![
+            json!({
+                "start": 0.0, "end": 2.0, "text": "そう思った。",
+                "cohereAligned": true, "cohereLanguage": "ja",
+                "words": [
+                    {"word": "そう思", "start": 0.0, "end": 1.0},
+                    {"word": "った。", "start": 1.0, "end": 2.0}
+                ]
+            }),
+            json!({
+                "start": 2.0, "end": 2.5, "text": "うん。",
+                "cohereAligned": true, "cohereLanguage": "ja",
+                "words": [{"word": "うん。", "start": 2.0, "end": 2.5}]
+            }),
+        ];
+        let turns = vec![
+            json!({"start": 0.0, "end": 2.0, "speaker": "Th"}),
+            json!({"start": 1.0, "end": 2.5, "speaker": "Cl"}),
+        ];
+        let assigned = split_segments_by_speaker(&segments, &turns).unwrap();
+        assert_eq!(assigned.len(), segments.len());
+        assert_eq!(assigned[0]["speaker"], "Th");
+        assert_eq!(assigned[1]["speaker"], "Cl");
+        for (row, source) in assigned.iter().zip(&segments) {
+            for key in ["start", "end", "text", "words"] {
+                assert_eq!(row[key], source[key]);
+            }
+        }
+        assert_eq!(
+            split_segments_by_speaker(&assigned, &turns).unwrap(),
+            assigned
+        );
+    }
+
+    #[test]
+    fn edited_japanese_cohere_row_keeps_text_and_discards_stale_alignment() {
+        let segment = json!({
+            "start": 0.0, "end": 2.0, "text": "編集後の文",
+            "cohereAligned": true, "cohereLanguage": "ja",
+            "words": [{"word": "元の文", "start": 0.0, "end": 2.0}]
+        });
+        let turns = vec![json!({"start": 0.0, "end": 2.0, "speaker": "Th"})];
+        let assigned = split_segments_by_speaker(&[segment], &turns).unwrap();
+        assert_eq!(assigned[0]["text"], "編集後の文");
+        assert_eq!(assigned[0]["speaker"], "Th");
+        assert!(assigned[0].get("words").is_none());
+    }
+
+    #[test]
     fn language_policy_accepts_only_the_configured_asr_languages() {
         assert_eq!(ASR_SUPPORTED_LANGUAGES.len(), 14);
         assert_eq!(normalize_asr_language(None).unwrap(), "ja");
+        assert_eq!(normalize_asr_language(Some("  ")).unwrap(), "ja");
+        assert_eq!(normalize_asr_language(Some(" AUTO ")).unwrap(), "auto");
         assert_eq!(normalize_asr_language(Some(" EN ")).unwrap(), "en");
         for language in ASR_SUPPORTED_LANGUAGES {
             assert_eq!(normalize_asr_language(Some(language)).unwrap(), *language);
         }
-        for unsupported in ["haw", "yue", "la", "fo", "auto", "english"] {
+        for unsupported in ["haw", "yue", "la", "fo", "english"] {
             assert!(
                 normalize_asr_language(Some(unsupported)).is_err(),
                 "{unsupported}"
@@ -1155,9 +1244,8 @@ mod tests {
         assert_eq!(turns[1], turn(4.691, 19.599, 3));
     }
 
-    /// 実物の whisper-cli / nemo-speech を、アプリと同じ引数・同じ変換処理で動かす結合テスト。
-    /// `scripts/setup-ggml-speech-linux.sh`（Windows は `scripts\setup-ggml-speech-windows.ps1`）実行後に、
-    /// 16kHz mono WAV を指定して走らせる（Windows の nemo-speech は既定 `auto`、CUDA 版なら `cuda:0` を推奨）:
+    /// 旧 Whisper と NeMo の比較用テスト。Whisper の資産は現在のセットアップでは取得しない。
+    /// 保存済みの旧エンジンとモデル、比較用の 16kHz mono WAV を用意して実行する:
     ///   LOTT_GGML_TEST_WAV=/path/to/audio.wav cargo test --lib real_engines -- --ignored --nocapture
     #[test]
     #[ignore]

@@ -8,7 +8,7 @@
 #   1. システムパッケージ（Tauri / WebKitGTK / GStreamer / Vulkan ヘッダー・glslc / ビルドツール）
 #   2. npm install（ルートと frontend）
 #   3. Rustup / Cargo の確認
-#   4. ggml 音声エンジン（whisper.cpp / NeMo-Speech.cpp の Vulkan 版）とモデルの取得
+#   4. 音声エンジン（transcribe.cpp / NeMo-Speech.cpp の Vulkan 版）とモデルの取得
 #      -> scripts/setup-ggml-speech-linux.sh（python_sidecar/speech-engines と python_sidecar/models へ配置）
 #   5. LGPL ffmpeg CLI の取得（Full のみ。src-tauri/resources/ffmpeg）
 #
@@ -38,9 +38,9 @@ Options:
   --skip-apt        Skip system package installation (apt on Ubuntu, pacman on CachyOS/Arch).
   --skip-rust       Skip Rustup/Cargo installation and check.
   --only-rust       Only install/check Rustup/Cargo, then exit.
-  --skip-engines    Skip building the ggml speech engines (whisper.cpp / NeMo-Speech.cpp).
-  --skip-models     Skip downloading the ggml models (Whisper, Silero VAD, Nemotron).
-  --editor          Prepare only what the Editor edition needs (whisper.cpp; no NeMo, no ffmpeg).
+  --skip-engines    Skip building the speech engines (transcribe.cpp / NeMo-Speech.cpp).
+  --skip-models     Skip downloading the speech models (Cohere, Nemotron).
+  --editor          Prepare only what the Editor edition needs (transcribe.cpp; no NeMo, no ffmpeg).
   -h, --help        Show this help.
 
 The speech engines are built with Vulkan (NVIDIA / AMD / Intel share one build; without a
@@ -435,9 +435,9 @@ doctor_summary() {
 
 echo "=== LoTT Linux development setup ==="
 if [[ "$EDITOR_ONLY" == "1" ]]; then
-  info "Edition: Editor (whisper.cpp only)"
+  info "Edition: Editor (transcribe.cpp only)"
 else
-  info "Edition: Full (whisper.cpp + NeMo-Speech.cpp + LGPL ffmpeg)"
+  info "Edition: Full (transcribe.cpp + NeMo-Speech.cpp + LGPL ffmpeg)"
 fi
 
 if [[ "$ONLY_RUST" == "1" ]]; then

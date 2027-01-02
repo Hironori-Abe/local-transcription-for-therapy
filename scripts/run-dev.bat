@@ -21,7 +21,6 @@ REM   scripts\setup-dev.bat
 cd /d "%SCRIPT_DIR%.."
 set "FRONTEND_URL=http://127.0.0.1:4200"
 
-if not exist "python_sidecar\speech-engines\whisper\bin\whisper-cli.exe" goto :err_engines
 if not exist "python_sidecar\speech-engines\nemo\bin\nemo-speech.exe" goto :err_engines
 if not exist "python_sidecar\speech-engines\cohere\bin\lott-cohere.exe" goto :err_engines
 if not exist "src-tauri\resources\ffmpeg\ffmpeg.exe" (

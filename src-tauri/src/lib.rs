@@ -26,6 +26,7 @@ mod ggml_speech;
 mod speech_preparation;
 mod cohere_output;
 mod privacy_guard;
+mod whisper_cleanup;
 #[cfg(test)]
 #[path = "../../vendor/wry/src/webview2/context_menu_policy.rs"]
 mod webview_context_menu_policy;
@@ -747,135 +748,74 @@ OKを押すとアプリを終了します。"
 fn generate_editor_voice_input_candidates_blocking(
     app: AppHandle,
     request: EditorVoiceInputRequest,
+    on_phase: impl FnMut(speech_preparation::VoiceInputPhase),
 ) -> Result<EditorVoiceInputResponse, String> {
     if request.wav_base64.len() > EDITOR_VOICE_INPUT_MAX_BASE64_CHARS {
         return Err("音声入力が長すぎます。最大15秒まで録音してください。".to_string());
     }
-    let _run_guard = match TaskRunGuard::try_acquire(&WHISPER_VOICE_INPUT_ACTIVE) {
-        Some(g) => g,
-        None => {
-            return Err("別の音声入力が実行中です。完了してから再試行してください。".to_string())
-        }
-    };
-    generate_whisper_voice_input_candidates_blocking(&app, &request)
-}
-
-/// Full / Editor 版のマイク入力用 Whisper モデル。
-const VOICE_INPUT_WHISPER_MODEL: &str = "turbo";
-
-/// マイク入力の言語設定で1回だけ書き起こし、候補1件として返す。
-/// 日本語のみフィラー例文を使い、他言語には日本語の例文を渡さない。
-/// 以前は例文なしの2回目も実行して候補を2件にしていたが、待ち時間の短さを優先して1回にした。
-/// 前後行の文脈は使わない（Whisper のプロンプトに入れると、話していない語が紛れ込むため）。
-fn generate_whisper_voice_input_candidates_blocking(
-    app: &AppHandle,
-    request: &EditorVoiceInputRequest,
-) -> Result<EditorVoiceInputResponse, String> {
+    let _run_guard = TaskRunGuard::try_acquire(&TRANSCRIPTION_ACTIVE)
+        .ok_or("別の文字起こしまたは音声入力が実行中です。完了してから再試行してください。")?;
     speech_preparation::discard();
-    use base64::{engine::general_purpose::STANDARD, Engine};
 
-    let paths = resolve_ggml_speech_paths(app)?;
-    let missing = paths.missing_for_whisper(VOICE_INPUT_WHISPER_MODEL);
-    if !missing.is_empty() {
-        return Err(format!(
-            "音声入力に使う文字起こしモデル（whisper.cpp）の準備が済んでいません。設定画面のセットアップを完了してから、もう一度お試しください。\n不足: {}",
-            missing.join(" / ")
-        ));
+    let language = normalize_transcription_language(request.language.as_deref())?;
+    let paths = resolve_ggml_speech_paths(&app)?;
+    if !paths.missing_for_transcription(ggml_speech::COHERE_COMPONENT).is_empty() {
+        return Err(if is_editor_build(&app) {
+            "設定から音声入力パックをダウンロードしてください。"
+        } else {
+            "セットアップで Cohere Q8 モデルの準備を完了してください。"
+        }.into());
     }
-    let model_path = paths
-        .whisper_model(VOICE_INPUT_WHISPER_MODEL)
-        .expect("checked above");
+
+    use base64::{engine::general_purpose::STANDARD, Engine};
     let wav_bytes = STANDARD
         .decode(request.wav_base64.trim())
-        .map_err(|_| "録音データを読み取れませんでした。もう一度録音してください。".to_string())?;
-    let temp_dir = private_llm_temp_dir(app)?;
-    let mut guard = TempFileGuard::new();
-    // whisper-cli には一時ディレクトリからの ASCII のファイル名だけを渡す（execute_ggml_transcription 参照）。
-    let wav_name = format!("{}.wav", private_temp_name("voice-input"));
-    let wav = temp_dir.join(&wav_name);
-    write_private_temp_file(&wav, &wav_bytes)?;
-    guard.push(wav);
-    let threads = thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(8);
-    // Editor 版は常に CPU で動かし、GPU 列挙や Vulkan ドライバーにも依存させない。
-    // Vulkan 版は選択可能な GPU があれば GPU、無ければ CPU で動かす。
-    let use_gpu = !is_editor_build(app)
-        && paths.whisper_backend() == Some("vulkan")
-        && gpu_select::resolve_preferred(None).is_some();
-    let language = normalize_transcription_language(request.language.as_deref())?;
+        .map_err(|_| "録音データを読み取れませんでした。もう一度録音してください。")?;
+    let temp_dir = private_llm_temp_dir(&app)?;
+    transcribe_voice_input_recording(&paths, &wav_bytes, temp_dir, "auto", &language, on_phase)
+}
 
-    let text = {
-        let out_name = private_temp_name("voice-input-asr");
-        let out_json = temp_dir.join(format!("{out_name}.json"));
-        guard.push(out_json.clone());
-        let args = ggml_speech::whisper_cli_args(
-            &model_path,
-            &paths.vad_model,
-            Path::new(&wav_name),
-            Path::new(&out_name),
-            &language,
-            use_gpu,
-            true, // フィラー保持の単語時刻を出す。日本語のみ例文を付ける。
-            threads,
-        );
-        let mut cmd = Command::new(&paths.whisper_cli);
-        cmd.current_dir(&temp_dir);
-        if cfg!(target_os = "windows") {
-            let contents = ggml_speech::whisper_response_file(&args)?;
-            let rsp_name = format!("{}.args", private_temp_name("voice-input-args"));
-            let rsp = temp_dir.join(&rsp_name);
-            write_private_temp_file(&rsp, contents.as_bytes())?;
-            guard.push(rsp);
-            cmd.arg(format!("@{rsp_name}"));
-        } else {
-            cmd.args(args);
-        }
-        // Editor 版は -ng でGPUを使わない。Vulkan版は選択したGPUだけを見せる。
-        if use_gpu {
-            apply_ggml_vulkan_device(&mut cmd, paths.whisper_backend(), None);
-        }
-        apply_host_command_env(&mut cmd);
-        apply_no_network_env(&mut cmd);
-        apply_windows_no_window(&mut cmd);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("音声入力の文字起こし（whisper.cpp）を起動できませんでした: {e}"))?;
-        assign_to_kill_on_close_job(&child);
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("音声入力の文字起こし（whisper.cpp）の終了待機に失敗しました: {e}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "音声入力の文字起こし（whisper.cpp）に失敗しました（exit={:?}）。\n{}",
-                output.status.code(),
-                ggml_speech::tail_chars(stderr.trim(), 800)
-            ));
-        }
-        let raw = fs::read(&out_json)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .map_err(|e| format!("whisper.cpp の出力を読み込めませんでした: {e}"))?;
-        let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("whisper.cpp の出力 JSON を解析できませんでした: {e}"))?;
-        let (_, text) = ggml_speech::convert_whisper_output(&parsed, &language, false)?;
-        text
-    };
-
-    let text = normalize_transcription_output_text(text.trim(), &language);
-    if text.is_empty() {
-        return Err(
-            "音声を聞き取れませんでした。マイクの位置や音量を確かめて、もう一度録音してください。"
-                .to_string(),
-        );
+fn transcribe_voice_input_recording(
+    paths: &GgmlSpeechPaths,
+    wav_bytes: &[u8],
+    temp_dir: PathBuf,
+    device: &str,
+    language: &str,
+    on_phase: impl FnMut(speech_preparation::VoiceInputPhase),
+) -> Result<EditorVoiceInputResponse, String> {
+    // The recorder produces a fixed PCM16 mono WAV header followed by its samples.
+    const HEADER_BYTES: usize = 44;
+    const MAX_WAV_BYTES: usize = HEADER_BYTES + 15 * 16_000 * 2;
+    if wav_bytes.len() > MAX_WAV_BYTES {
+        return Err("音声入力が長すぎます。最大15秒まで録音してください。".into());
     }
-    Ok(EditorVoiceInputResponse {
-        candidates: vec![text],
-    })
+    if wav_bytes.len() <= HEADER_BYTES
+        || &wav_bytes[..4] != b"RIFF"
+        || &wav_bytes[8..16] != b"WAVEfmt "
+        || wav_bytes[16..28] != [16, 0, 0, 0, 1, 0, 1, 0, 128, 62, 0, 0]
+        || wav_bytes[32..36] != [2, 0, 16, 0]
+        || &wav_bytes[36..40] != b"data"
+        || u32::from_le_bytes(wav_bytes[40..44].try_into().unwrap()) as usize
+            != wav_bytes.len() - HEADER_BYTES
+        || wav_bytes.len() % 2 != 0
+    {
+        return Err("録音データを読み取れませんでした。もう一度録音してください。".into());
+    }
+    const NO_SPEECH: &str =
+        "音声を聞き取れませんでした。マイクの位置や音量を確かめて、もう一度録音してください。";
+    if wav_bytes[HEADER_BYTES..].iter().all(|&byte| byte == 0) {
+        return Err(NO_SPEECH.into());
+    }
+    let wav = temp_dir.join(format!("{}.wav", private_temp_name("voice-input")));
+    let mut guard = TempFileGuard::new();
+    guard.push(wav.clone());
+    write_private_temp_file(&wav, wav_bytes)?;
+    let text = speech_preparation::transcribe_voice_input(paths, &wav, temp_dir, device, language, on_phase)?;
+    let text = normalize_transcription_output_text(text.trim(), language);
+    if text.is_empty() {
+        return Err(NO_SPEECH.into());
+    }
+    Ok(EditorVoiceInputResponse { candidates: vec![text] })
 }
 
 /// CPU版の音声入力パックに含める ffmpeg の配置先。
@@ -931,9 +871,12 @@ fn resolve_ffmpeg_bin_for_segment_cut(app: &AppHandle) -> Option<String> {
 async fn generate_editor_voice_input_candidates(
     app: AppHandle,
     request: EditorVoiceInputRequest,
+    progress: tauri::ipc::Channel<speech_preparation::VoiceInputPhase>,
 ) -> Result<EditorVoiceInputResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        generate_editor_voice_input_candidates_blocking(app, request)
+        generate_editor_voice_input_candidates_blocking(app, request, |phase| {
+            let _ = progress.send(phase);
+        })
     })
     .await
     .map_err(|e| format!("音声入力候補生成タスクエラー: {e}"))?
@@ -951,7 +894,6 @@ static DIARIZATION_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 // GPU/モデルを多重ロードしないよう、コマンド単位で同種タスクの同時実行を排他する。
 static TRANSCRIPTION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DIARIZATION_ACTIVE: AtomicBool = AtomicBool::new(false);
-static WHISPER_VOICE_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SETUP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CANCEL_MODEL_SETUP: AtomicBool = AtomicBool::new(false);
 
@@ -3607,9 +3549,7 @@ async fn check_transcription_runtime_support(
     app: AppHandle,
     retry: Option<bool>,
 ) -> Result<TranscriptionRuntimeStatusResponse, String> {
-    // CTranslate2/PyTorch の import + GPU 初期化を伴う Python サブプロセスは数秒かかる
-    // ため、メインスレッド（UI スレッド）で実行すると UI が固まる。spawn_blocking で
-    // ワーカースレッドへ逃がし、UI を止めずに再確認できるようにする。
+    // エンジンファイルの存在確認はワーカースレッドで行う。
     tauri::async_runtime::spawn_blocking(move || {
         check_transcription_runtime_support_blocking(app, retry.unwrap_or(false))
     })
@@ -3630,13 +3570,7 @@ fn check_transcription_runtime_support_blocking(
 ) -> Result<TranscriptionRuntimeStatusResponse, String> {
     // 同梱の ggml エンジンで動く（GPU が無ければ CPU）。ファイルの有無だけを確かめる。
     let paths = resolve_ggml_speech_paths(&app)?;
-    let mut missing = Vec::new();
-    if !paths.whisper_cli.is_file() {
-        missing.push(paths.whisper_cli.display().to_string());
-    }
-    if !paths.nemo_speech.is_file() {
-        missing.push(paths.nemo_speech.display().to_string());
-    }
+    let missing = paths.missing_runtime_engines();
     Ok(if missing.is_empty() {
         TranscriptionRuntimeStatusResponse {
             available: true,
@@ -3647,7 +3581,7 @@ fn check_transcription_runtime_support_blocking(
             available: false,
             reason: format!(
                 "文字起こし・話者分離のエンジンが見つかりません。アプリを再インストールしてください。\n不足: {}",
-                missing.join(" / ")
+                missing.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(" / ")
             ),
         }
     })
@@ -3740,17 +3674,17 @@ fn is_editor_build(app: &AppHandle) -> bool {
     app.config().identifier.contains("editor")
 }
 
-fn editor_whisper_voice_input_pack_installed(
-    whisper_cli_present: bool,
-    whisper_models_installed: bool,
+fn voice_input_pack_installed(
+    cohere_cli_present: bool,
+    cohere_model_installed: bool,
 ) -> bool {
-    whisper_cli_present && whisper_models_installed
+    cohere_cli_present && cohere_model_installed
 }
 
-fn whisper_voice_input_pack_total_bytes() -> u64 {
+fn voice_input_pack_total_bytes() -> u64 {
     ggml_speech::GGML_MODEL_FILES
         .iter()
-        .filter(|model| model.component == "whisper_turbo")
+        .filter(|model| model.component == ggml_speech::COHERE_COMPONENT)
         .map(|model| model.size)
         .sum()
 }
@@ -3758,16 +3692,16 @@ fn whisper_voice_input_pack_total_bytes() -> u64 {
 fn check_editor_voice_input_pack_status_impl(app: &AppHandle) -> EditorVoiceInputPackStatus {
     {
         let paths = resolve_ggml_speech_paths(app).ok();
-        let whisper_cli_present = paths
+        let cohere_cli_present = paths
             .as_ref()
-            .map(|p| p.whisper_cli.is_file())
+            .map(|p| p.cohere_cli.is_file())
             .unwrap_or(false);
-        let whisper_models_installed = resolve_ggml_models_root(app)
-            .map(|root| ggml_speech::ggml_models_installed(&root, "whisper_turbo"))
+        let cohere_model_installed = resolve_ggml_models_root(app)
+            .map(|root| setup_component_ready(&root, ggml_speech::COHERE_COMPONENT))
             .unwrap_or(false);
-        let installed = editor_whisper_voice_input_pack_installed(
-            whisper_cli_present,
-            whisper_models_installed,
+        let installed = voice_input_pack_installed(
+            cohere_cli_present,
+            cohere_model_installed,
         );
         EditorVoiceInputPackStatus {
             installed,
@@ -3789,8 +3723,7 @@ fn check_editor_voice_input_pack_status_impl(app: &AppHandle) -> EditorVoiceInpu
 fn check_editor_voice_input_pack_status(
     app: AppHandle,
 ) -> Result<EditorVoiceInputPackStatus, String> {
-    // 音声入力は Full 版（CUDA/AMD）にも展開済み。ビルド判定は cpu_backend_required 経由で
-    // フロントに伝える（本コマンド自体は全ビルドで許可）。
+    // Full 版も通常の文字起こしと同じ Cohere モデルで音声入力を行う。
     Ok(check_editor_voice_input_pack_status_impl(&app))
 }
 
@@ -3853,16 +3786,16 @@ fn ffmpeg_lgpl_asset_name() -> Result<String, String> {
 
 
 fn install_editor_voice_input_pack_blocking(app: AppHandle) -> Result<bool, String> {
-    let total_bytes = whisper_voice_input_pack_total_bytes();
+    let total_bytes = voice_input_pack_total_bytes();
     let result = install_ggml_models_blocking_with_event(
         &app,
-        "whisper_turbo",
+        ggml_speech::COHERE_COMPONENT,
         "voice-input-pack-progress",
     );
     if let Err(error) = result {
         emit_voice_input_pack_progress(
             &app,
-            "whisper_turbo",
+            ggml_speech::COHERE_COMPONENT,
             "error",
             &error,
             None,
@@ -3872,7 +3805,7 @@ fn install_editor_voice_input_pack_blocking(app: AppHandle) -> Result<bool, Stri
     }
     emit_voice_input_pack_progress(
         &app,
-        "whisper_turbo",
+        ggml_speech::COHERE_COMPONENT,
         "done",
         "インストール完了",
         Some(total_bytes),
@@ -3911,30 +3844,30 @@ fn delete_file_recording(
     }
 }
 
-fn editor_whisper_model_file_paths(models_root: &Path) -> Vec<PathBuf> {
+fn voice_input_model_file_paths(models_root: &Path) -> Vec<PathBuf> {
     ggml_speech::GGML_MODEL_FILES
         .iter()
-        .filter(|model| model.component == "whisper_turbo")
+        .filter(|model| model.component == ggml_speech::COHERE_COMPONENT)
         .map(|model| model.path(models_root))
         .collect()
 }
 
 #[tauri::command]
 fn dev_delete_editor_voice_input_pack(app: AppHandle) -> EditorVoiceInputPackDeleteResponse {
-    if !cfg!(debug_assertions) {
+    if !cfg!(debug_assertions) || !is_editor_build(&app) {
         return EditorVoiceInputPackDeleteResponse {
             deleted: vec![],
             not_found: vec![],
-            errors: vec!["dev ビルドでのみ使用できます".to_string()],
+            errors: vec!["Editor 版の dev ビルドでのみ使用できます".to_string()],
         };
     }
     let mut deleted = Vec::new();
     let mut not_found = Vec::new();
     let mut errors = Vec::new();
 
-    // 録音用の Whisper モデルだけを対象にする。
+    // 開発環境では Full 版と Editor 版が同じモデルディレクトリを使う。
     if let Ok(models_root) = resolve_ggml_models_root(&app) {
-            for path in editor_whisper_model_file_paths(&models_root) {
+            for path in voice_input_model_file_paths(&models_root) {
                 delete_file_recording(&path, &mut deleted, &mut not_found, &mut errors);
                 delete_file_recording(
                     &path.with_file_name(format!(
@@ -4005,7 +3938,7 @@ async fn check_gpu_availability(app: AppHandle, retry: Option<bool>) -> serde_js
 fn check_gpu_availability_blocking(app: AppHandle, retry: bool) -> serde_json::Value {
     let build_variant = app_build_variant(&app);
 
-    // Editor 版は GPU を使わない（音声入力も CPU の whisper.cpp）。GPU の列挙もしない。
+    // Editor 版の起動時には GPU を列挙しない。マイク入力のときに選択する。
     if build_variant == "editor" {
         return serde_json::json!({
             "cudaAvailable": false,
@@ -4147,12 +4080,11 @@ fn proofread_transcription_blocking(
             });
         }
         let original = segment.text.clone();
-        let normalized = safe_normalize_text(&original);
         let punctuated = if run_punct {
             punctuated_map
                 .get(&segment.id)
                 .cloned()
-                .unwrap_or_else(|| punctuate_text_rust(&normalized, &punct_rules, &mut punct_stats))
+                .unwrap_or_else(|| punctuate_text_rust(&original, &punct_rules, &mut punct_stats))
         } else {
             original.clone()
         };
@@ -4276,7 +4208,7 @@ fn normalize_ja_symbol_width(text: &str) -> String {
 }
 
 fn normalize_transcription_output_text(text: &str, language: &str) -> String {
-    if language.eq_ignore_ascii_case("ja") {
+    if language.eq_ignore_ascii_case("ja") && contains_japanese_text(text) {
         normalize_ja_symbol_width(text)
     } else {
         text.to_string()
@@ -4327,6 +4259,9 @@ fn punctuate_text_rust(
     rules: &PunctRules,
     stats: &mut PunctuationRuntimeStats,
 ) -> String {
+    if !contains_japanese_text(text) {
+        return text.to_string();
+    }
     stats.calls += 1;
     let src = safe_normalize_text(text);
     if src.is_empty() {
@@ -4400,9 +4335,15 @@ fn replace_inner_half_space_with_comma(text: &str) -> String {
 fn is_japanese_script_char(c: char) -> bool {
     ('\u{3041}'..='\u{3096}').contains(&c) // ひらがな
         || ('\u{30A1}'..='\u{30FA}').contains(&c) // カタカナ
+        || ('\u{FF66}'..='\u{FF9D}').contains(&c) // 半角カタカナ
+        || ('\u{3400}'..='\u{4DBF}').contains(&c) // 漢字拡張 A
         || ('\u{4E00}'..='\u{9FFF}').contains(&c) // 漢字
         || c == '々'
         || c == 'ー'
+}
+
+fn contains_japanese_text(text: &str) -> bool {
+    text.chars().any(is_japanese_script_char)
 }
 
 fn punctuate_segments_by_speaker_group_rust(
@@ -4452,6 +4393,10 @@ fn punctuate_segments_by_speaker_group_rust(
             j += 1;
         }
         for k in i..=j {
+            if !contains_japanese_text(&segments[k].text) {
+                revised.insert(segments[k].id, segments[k].text.clone());
+                continue;
+            }
             let mut out = punctuate_text_rust(&segments[k].text, rules, stats);
             if out.is_empty() || ends_with_japanese_punctuation(&out) {
                 revised.insert(segments[k].id, out);
@@ -5112,7 +5057,7 @@ mod tests {
         assert!(temp.is_absolute() && temp.is_dir());
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../python_sidecar");
         let paths = GgmlSpeechPaths::resolve(&base.join("speech-engines"), &base.join("models"));
-        assert!(paths.missing_for_whisper("turbo").is_empty());
+        assert!(paths.missing_for_transcription(ggml_speech::COHERE_COMPONENT).is_empty());
         assert!(paths.missing_for_diarization().is_empty());
         let ffmpeg = env::var_os("FFMPEG_BIN").expect("validated LGPL ffmpeg required");
         let mut probe = Command::new(&ffmpeg);
@@ -5134,29 +5079,6 @@ mod tests {
             .arg(&wav);
         apply_no_network_env(&mut decode);
         assert!(output_in_kill_job(&mut decode).unwrap().status.success());
-        let prefix = private_temp_name("privacy-asr");
-        let asr_file = temp.join(format!("{prefix}.json"));
-        guard.push(asr_file.clone());
-        let args = ggml_speech::whisper_cli_args(
-            &paths.whisper_model("turbo").unwrap(), &paths.vad_model,
-            Path::new(wav.file_name().unwrap()), Path::new(&prefix), "ja", false, true, 4,
-        );
-        let mut cmd = Command::new(&paths.whisper_cli);
-        cmd.current_dir(&temp);
-        if cfg!(windows) {
-            let name = format!("{}.args", private_temp_name("privacy-args"));
-            let file = temp.join(&name);
-            write_private_temp_file(&file, ggml_speech::whisper_response_file(&args).unwrap().as_bytes()).unwrap();
-            guard.push(file);
-            cmd.arg(format!("@{name}"));
-        } else {
-            cmd.args(args);
-        }
-        let asr = run_ggml_engine_process(cmd, RunningTaskKind::Transcription, |_| {}).unwrap();
-        assert!(asr.status.success(), "Whisper exit={:?}, stderr_bytes={}", asr.status.code(), asr.stderr.len());
-        let json: Value = serde_json::from_slice(&fs::read(&asr_file).unwrap()).unwrap();
-        let (segments, text) = ggml_speech::convert_whisper_output(&json, "ja", true).unwrap();
-        assert!(!segments.is_empty() && !text.trim().is_empty());
         let prepared = speech_preparation::test_prepared_cpu_audio(&paths, &wav, temp.clone()).unwrap();
         let (prepared_segments, prepared_text) = cohere_output::convert(&prepared, "ja", "cpu").unwrap();
         assert!(!prepared_segments.is_empty() && !prepared_text.trim().is_empty());
@@ -5173,10 +5095,46 @@ mod tests {
         let json: Value = serde_json::from_slice(&fs::read(&diar_file).unwrap()).unwrap();
         let turns = ggml_speech::parse_nemo_diarization(&json).unwrap();
         assert!(!turns.is_empty());
-        eprintln!("synthetic audio: duration_seconds={duration:.2}, asr_segments={}, prepared_segments={}, text_chars={}, diar_turns={}",
-            segments.len(), prepared_segments.len(), text.chars().count(), turns.len());
+        eprintln!("synthetic audio: duration_seconds={duration:.2}, asr_segments={}, text_chars={}, diar_turns={}",
+            prepared_segments.len(), prepared_text.chars().count(), turns.len());
         drop(guard);
-        assert!(!wav.exists() && !asr_file.exists() && !diar_file.exists());
+        assert!(!wav.exists() && !diar_file.exists());
+    }
+
+    /// Use a non-clinical, 16 kHz PCM16 mono WAV with the recorder's 44-byte header.
+    #[test]
+    #[ignore = "requires local Cohere and a non-clinical microphone-length audio fixture"]
+    fn cohere_microphone_recording_returns_one_candidate_and_cleans_up() {
+        use super::*;
+        let input = PathBuf::from(env::var_os("LOTT_MIC_TEST_WAV").expect("WAV fixture required"));
+        let temp = PathBuf::from(env::var_os("LOTT_MIC_TEST_TEMP").expect("private directory required"));
+        assert!(temp.is_absolute() && temp.is_dir());
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../python_sidecar");
+        let paths = GgmlSpeechPaths::resolve(&base.join("speech-engines"), &base.join("models"));
+        let files_before = fs::read_dir(&temp).unwrap().count();
+        let mut bytes = fs::read(input).unwrap();
+        for device in ["cpu", "auto"] {
+            let started = Instant::now();
+            use speech_preparation::VoiceInputPhase::{LoadingModel, Transcribing};
+            let mut phases = Vec::new();
+            let result = transcribe_voice_input_recording(&paths, &bytes, temp.clone(), device, "ja", |phase| phases.push(phase))
+                .unwrap();
+            assert_eq!(phases.first(), Some(&LoadingModel));
+            assert_eq!(phases.last(), Some(&Transcribing));
+            assert!(phases.chunks_exact(2).all(|pair| pair == [LoadingModel, Transcribing]));
+            assert_eq!(phases.len() % 2, 0);
+            assert_eq!(result.candidates.len(), 1);
+            assert!(!result.candidates[0].trim().is_empty());
+            assert_eq!(fs::read_dir(&temp).unwrap().count(), files_before);
+            eprintln!("device request {device}, elapsed {:?}", started.elapsed());
+        }
+        bytes[44..].fill(0);
+        let error = transcribe_voice_input_recording(&paths, &bytes, temp.clone(), "cpu", "ja", |_| {
+            panic!("silence should not load the model");
+        })
+            .err().expect("silence should not create a candidate");
+        assert!(error.contains("音声を聞き取れませんでした"));
+        assert_eq!(fs::read_dir(&temp).unwrap().count(), files_before);
     }
 
     #[test]
@@ -5462,16 +5420,16 @@ mod tests {
     }
 
     #[test]
-    fn editor_whisper_voice_input_pack_requires_engine_and_both_models() {
-        assert!(editor_whisper_voice_input_pack_installed(true, true));
-        assert!(!editor_whisper_voice_input_pack_installed(false, true));
-        assert!(!editor_whisper_voice_input_pack_installed(true, false));
-        assert!(!editor_whisper_voice_input_pack_installed(false, false));
+    fn voice_input_pack_requires_cohere_engine_and_model() {
+        assert!(voice_input_pack_installed(true, true));
+        assert!(!voice_input_pack_installed(false, true));
+        assert!(!voice_input_pack_installed(true, false));
+        assert!(!voice_input_pack_installed(false, false));
         assert_eq!(
-            whisper_voice_input_pack_total_bytes(),
+            voice_input_pack_total_bytes(),
             ggml_speech::GGML_MODEL_FILES
                 .iter()
-                .filter(|model| model.component == "whisper_turbo")
+                .filter(|model| model.component == ggml_speech::COHERE_COMPONENT)
                 .map(|model| model.size)
                 .sum::<u64>()
         );
@@ -5772,6 +5730,27 @@ mod tests {
         assert_eq!(punctuate_text_rust("まあいいか", &rules, &mut stats), "まあ、いいか");
     }
 
+    #[test]
+    fn japanese_punctuation_preserves_non_japanese_segments_in_a_speaker_group() {
+        let rules = bundled_punct_rules();
+        let segments = rule_punct_segments(&[
+            ("SPEAKER_00", "ここから説明します", 0.0, 1.0),
+            ("SPEAKER_00", "  Welcome to the program.  ", 1.0, 3.0),
+            ("SPEAKER_00", "123", 3.0, 4.0),
+            ("SPEAKER_00", "Thank you for coming", 4.0, 5.0),
+            ("SPEAKER_00", "次はEnglishの例です", 5.0, 6.0),
+        ]);
+        let mut stats = PunctuationRuntimeStats::default();
+        let output = punctuate_segments_by_speaker_group_rust(&segments, &rules, &mut stats);
+        for segment in &segments[1..4] {
+            assert_eq!(output[&segment.id], segment.text);
+            assert_eq!(punctuate_text_rust(&segment.text, &rules, &mut stats), segment.text);
+        }
+        assert!(ends_with_japanese_punctuation(&output[&0]));
+        assert!(ends_with_japanese_punctuation(&output[&4]));
+        assert_eq!(stats.calls, 2);
+    }
+
     /// 手動確認: `demo_data/proofread-eval/inputs/*.json`（whisper.cpp の出力）にルールをかけ、変わる行を数える。
     #[test]
     #[ignore = "demo_data（git 管理外）の文字起こしが必要"]
@@ -5824,6 +5803,7 @@ mod tests {
             "何が良かったの？"
         );
         assert_eq!(normalize_transcription_output_text("Why?!", "en"), "Why?!");
+        assert_eq!(normalize_transcription_output_text("Why ?", "ja"), "Why ?");
     }
 
     #[test]
@@ -7750,10 +7730,10 @@ fn resolve_ggml_speech_paths(app: &AppHandle) -> Result<GgmlSpeechPaths, String>
         .app_local_data_dir()
         .map_err(|e| format!("app_local_data_dir の解決に失敗しました: {e}"))?;
     let models_root = resolve_ggml_models_root(app)?;
-    // Editor / Vulkan 版は whisper.cpp をインストーラーに同梱する（resources/speech-engines/whisper）。
+    // Full / Editor 共通の Cohere 実行ファイルを同梱する。
     let engines_root = bundled_resource_dir_candidates(app, "speech-engines")
         .into_iter()
-        .find(|dir| dir.join("cohere").is_dir() || dir.join("whisper").is_dir())
+        .find(|dir| dir.join("cohere").is_dir())
         .unwrap_or_else(|| data_dir.join("speech-engines"));
     Ok(GgmlSpeechPaths::resolve(&engines_root, &models_root))
 }
@@ -8023,13 +8003,7 @@ fn execute_ggml_transcription(
     }
     let gpu = prepared.gpu.as_ref();
     let runtime_backend = if gpu.is_some() { "vulkan" } else { "cpu" };
-    let output_file = fs::File::open(&prepared.out_json)
-        .map_err(|_| "Cohere の出力を読み込めませんでした。")?;
-    if output_file.metadata().map_err(|_| "Cohere の出力を確認できませんでした。")?.len() > 64 * 1024 * 1024 {
-        return Err("Cohere の出力が上限を超えました。".into());
-    }
-    let parsed: Value = serde_json::from_reader(BufReader::new(output_file))
-        .map_err(|_| "Cohere の出力 JSON が不正です。")?;
+    let parsed = speech_preparation::read_cohere_output(&prepared.out_json)?;
     let (segments, text) = cohere_output::convert(&parsed, language, runtime_backend)?;
     let has_words = segments.iter().any(|segment| segment.get("words").is_some());
     let result = serde_json::json!({
@@ -8207,7 +8181,6 @@ struct GgmlSpeechStatus {
     missing_for_transcription: Vec<String>,
     missing_for_diarization: Vec<String>,
     /// 実行ファイルのビルド種別（"vulkan" / "cuda" / "cpu"。不明なら null）。GPU 選択欄の表示に使う
-    whisper_backend: Option<&'static str>,
     cohere_backend: Option<&'static str>,
     nemo_backend: Option<&'static str>,
 }
@@ -8227,7 +8200,6 @@ fn check_ggml_speech_status(
         diarization_ready: missing_for_diarization.is_empty(),
         missing_for_transcription,
         missing_for_diarization,
-        whisper_backend: paths.whisper_backend(),
         cohere_backend: paths.cohere_backend(),
         nemo_backend: paths.nemo_backend(),
     })
@@ -8448,6 +8420,78 @@ async fn list_legacy_cuda_data(app: AppHandle) -> Result<Vec<LegacyDataItem>, St
     tauri::async_runtime::spawn_blocking(move || legacy_cuda_data_items(&app))
         .await
         .map_err(|e| format!("不要データの確認に失敗しました: {e}"))
+}
+
+#[tauri::command]
+async fn offer_whisper_cleanup(app: AppHandle) -> Result<Option<String>, String> {
+    static OFFERED_AT_STARTUP: AtomicBool = AtomicBool::new(false);
+    if OFFERED_AT_STARTUP.swap(true, Ordering::AcqRel) {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = resolve_ggml_speech_paths(&app)?;
+        let models_root = resolve_ggml_models_root(&app)?;
+        if !paths.cohere_cli.is_file()
+            || !setup_component_ready(&models_root, ggml_speech::COHERE_COMPONENT)
+        {
+            return Ok(None);
+        }
+
+        let mut engine_roots = Vec::new();
+        if let Ok(local_data) = app.path().app_local_data_dir() {
+            engine_roots.push(local_data.join("speech-engines"));
+        }
+        if cfg!(debug_assertions) {
+            if let Some(base) = models_root.parent() {
+                engine_roots.push(base.join("speech-engines"));
+            }
+        }
+        // Leave deb/AppImage resources to the installer or package manager.
+        if cfg!(windows) || cfg!(debug_assertions) {
+            engine_roots.extend(bundled_resource_dir_candidates(&app, "speech-engines"));
+        }
+        if let Ok(cohere) = paths.cohere_cli.canonicalize() {
+            engine_roots.retain(|root| {
+                root.join("whisper").canonicalize()
+                    .map_or(true, |whisper| !cohere.starts_with(whisper))
+            });
+        }
+        let assets = whisper_cleanup::collect(&models_root, &engine_roots);
+        if assets.is_empty() {
+            return Ok(None);
+        }
+        let Some(window) = app.get_webview_window("main") else {
+            return Ok(None);
+        };
+        let size = whisper_cleanup::format_size_gb(whisper_cleanup::bytes(&assets));
+        let confirmed = app.dialog()
+            .message(format!(
+                "Cohere の準備が済んでおり、旧 Whisper 用のファイルが {} 件（{size}）残っています。\n\nWhisper のモデル、無音検出モデル、専用の実行ファイルやライブラリのうち、見つかったものを削除してよいですか？ 今使っている Cohere、話者分離モデル、会話データは削除しません。",
+                assets.len()
+            ))
+            .title("旧 Whisper ファイルの削除")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom("はい".into(), "いいえ".into()))
+            .parent(&window)
+            .blocking_show();
+        if !confirmed {
+            return Ok(None);
+        }
+
+        validate_cohere_model_once(&paths.cohere_model)
+            .map_err(|_| "Cohere モデルを検証できなかったため、Whisper は削除しませんでした。".to_string())?;
+        let outcome = whisper_cleanup::remove(&assets);
+        if outcome.remaining > 0 {
+            Ok(Some(format!(
+                "Whisper 用ファイルを {} 件削除しました。{} 件は変更されたか、アクセスできないため残しています。",
+                outcome.removed, outcome.remaining
+            )))
+        } else {
+            Ok(Some(format!("Whisper 用ファイルを {} 件削除しました。", outcome.removed)))
+        }
+    })
+    .await
+    .map_err(|_| "旧 Whisper ファイルの確認に失敗しました。".to_string())?
 }
 
 /// CUDA 版から残った不要データを削除する。一覧と同じ規則で対象を決め直し、画面から渡された
@@ -8727,8 +8771,8 @@ fn assign_speakers_to_segments(result: &mut Value, diarization_segments: &[Value
     let Some(segments) = result.get_mut("segments").and_then(Value::as_array_mut) else {
         return;
     };
-    // 単語の時刻を持つ結果（ggml エンジンでフィラーを残す場合）は、話者交代位置で行を分けて割り当てる。
-    // 標準エンジン（word_timestamps=false）の結果は単語を持たないため、従来の行単位の割り当てのまま。
+    // 時刻付きの結果はエンジンと言語に応じて話者を割り当てる。
+    // 単語の時刻を持たない結果は、既存の行単位の割り当てを使う。
     if let Some(split) = ggml_speech::split_segments_by_speaker(segments, diarization_segments) {
         *segments = split;
         return;
@@ -9450,6 +9494,7 @@ pub fn run() {
             get_gpu_driver_hint,
             set_preferred_vulkan_gpu,
             list_legacy_cuda_data,
+            offer_whisper_cleanup,
             read_bundled_license,
             delete_legacy_cuda_data,
             cancel_proofread,

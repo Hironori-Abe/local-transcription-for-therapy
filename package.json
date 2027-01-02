@@ -1,14 +1,14 @@
 {
   "name": "lott",
   "private": true,
-  "version": "0.9.10",
+  "version": "0.9.11",
   "scripts": {
     "setup": "npm install && npm --prefix frontend install",
     "frontend:dev": "npm --prefix frontend run start",
     "frontend:build": "npm --prefix frontend run build",
     "frontend:build:editor": "cmd /c npm --prefix frontend run build -- --configuration editorProduction",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build --bundles nsis",
+    "tauri:build": "tauri build --bundles nsis --config tauri.windows.override.json",
     "tauri:build:editor": "tauri build --bundles nsis --config tauri.editor.windows.override.json",
     "preinstall": "node scripts/check-node-security.cjs",
     "prefrontend:dev": "node scripts/check-node-security.cjs",

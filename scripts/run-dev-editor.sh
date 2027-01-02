@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Development launcher for the Editor edition (whisper.cpp voice input on CPU only).
+# Development launcher for the Editor edition (Cohere voice input).
 # Setup: bash scripts/setup-dev.sh   (or: bash scripts/setup-ggml-speech-linux.sh --skip-nemo)
 set -Eeuo pipefail
 
@@ -99,8 +99,8 @@ have curl || die "curl was not found. Please install curl so the script can wait
 load_cargo_env
 have cargo || die "cargo was not found. Run scripts/setup-dev.sh first, or 'source \$HOME/.cargo/env'."
 
-WHISPER_BIN="${LOTT_WHISPER_CPP_BIN:-$ROOT_DIR/python_sidecar/speech-engines/whisper/bin/whisper-cli}"
-[[ -x "$WHISPER_BIN" ]] || die "whisper.cpp was not found: $WHISPER_BIN. Run: bash scripts/setup-dev.sh (or bash scripts/setup-ggml-speech-linux.sh --skip-nemo)"
+COHERE_BIN="${LOTT_COHERE_CPP_BIN:-$ROOT_DIR/python_sidecar/speech-engines/cohere/bin/lott-cohere}"
+[[ -x "$COHERE_BIN" ]] || die "lott-cohere was not found: $COHERE_BIN. Run: bash scripts/setup-dev.sh --editor (or bash scripts/setup-ggml-speech-linux.sh --skip-nemo)"
 
 [[ -f "$EDITOR_TAURI_CONFIG" ]] || die "Editor Tauri override was not found: $EDITOR_TAURI_CONFIG"
 [[ -f "$EDITOR_TAURI_DEV_CONFIG" ]] || die "Editor Tauri dev override was not found: $EDITOR_TAURI_DEV_CONFIG"

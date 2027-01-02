@@ -13,7 +13,6 @@ export interface GgmlSpeechStatus {
   missingForTranscription: string[];
   missingForDiarization: string[];
   /** 実行ファイルのビルド種別（'vulkan' / 'cuda' / 'cpu'。不明なら null）。 */
-  whisperBackend?: string | null;
   cohereBackend?: string | null;
   nemoBackend?: string | null;
 }

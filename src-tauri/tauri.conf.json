@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Local Transcription for Therapy",
-  "version": "0.9.10",
+  "version": "0.9.11",
   "identifier": "net.gakkousya.lott",
   "build": {
     "beforeDevCommand": "npm run frontend:dev",

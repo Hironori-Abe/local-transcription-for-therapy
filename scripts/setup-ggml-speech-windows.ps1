@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    ggml 音声エンジン（whisper.cpp + NeMo-Speech.cpp / Nemotron-3-Diarization）を Windows の開発環境へ準備する。
+    Cohere と Nemotron の音声エンジン・モデルを Windows の開発環境へ準備する。
 
 .DESCRIPTION
     scripts/setup-ggml-speech-linux.sh の Windows 版。
@@ -70,8 +70,6 @@ if (($env:TEMP -match '[^\x21-\x7E]') -or ($env:TMP -match '[^\x21-\x7E]')) {
 if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
 
 # ---- 固定バージョン（Linux 版と同じ） ------------------------------------------
-$WhisperCppRepo = 'https://github.com/ggml-org/whisper.cpp.git'
-$WhisperCppCommit = 'd09f61a708f3487afa956ff578e60eae5e7a233c'
 $NemoSpeechRepo = 'https://github.com/NVIDIA/NeMo-Speech.cpp.git'
 $NemoSpeechCommit = '97a15afa5caa9bce5baaa86c1184103877af4101'
 # NeMo-Speech.cpp の vcpkg.json の builtin-baseline と同じ（sentencepiece の取得に使う）
@@ -81,8 +79,6 @@ $VcpkgCommit = '9e593bb18ea69cc5095e012465dcd675a822ed0d' # 2026.07.29
 # 配置先相対パス | URL | SHA-256
 $Models = @(
     'cohere-transcribe-2.0\cohere-transcribe-2.0-Q8_0.gguf|https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf|5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca'
-    'whisper-ggml\ggml-large-v3-turbo.bin|https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin|1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69'
-    'whisper-ggml\ggml-silero-v6.2.0.bin|https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin|2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987'
     'nemotron-3-diarization\Nemotron-3-Diarization.q8_0.gguf|https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/f667ed73aee57d40cc39428eb768b4fd87a0a29e/Nemotron-3-Diarization.q8_0.gguf|08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1'
 )
 
@@ -209,35 +205,6 @@ function Install-LottPatches([string]$Src, [string]$Filter) {
     }
 }
 
-function Build-Whisper {
-    $src = Sync-Checkout 'whisper.cpp' $WhisperCppRepo $WhisperCppCommit
-    Install-LottPatches $src 'whisper-cpp-*.patch'
-    $build = Join-Path $Work "build\whisper-$Backend"
-    $log = Join-Path $Logs "whisper-$Backend.log"
-    Set-Content -Path $log -Value "" -Encoding utf8
-    Log "ビルド: whisper.cpp（$Backend、静的リンク）"
-    $cmakeArgs = @('-S', $src, '-B', $build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
-        '-DBUILD_SHARED_LIBS=OFF', '-DGGML_NATIVE=OFF', '-DWHISPER_BUILD_TESTS=OFF', '-DWHISPER_BUILD_SERVER=OFF')
-    switch ($Backend) {
-        'cuda' { $cmakeArgs += '-DGGML_CUDA=ON'; $cmakeArgs += "-DCMAKE_CUDA_ARCHITECTURES=$CudaArch" }
-        'vulkan' {
-            if (-not $env:VULKAN_SDK) { throw 'VULKAN_SDK が未設定です。LunarG Vulkan SDK を導入してください。' }
-            # ggml-vulkan は SPIRV-Headers の CMake パッケージを必須とする（SDK 同梱だが既定の探索先に無い）
-            $cmakeArgs += @('-DGGML_VULKAN=ON', "-DSPIRV-Headers_DIR=$env:VULKAN_SDK\Lib\cmake\SPIRV-Headers")
-        }
-    }
-    Invoke-CmakeConfigure $log $cmakeArgs
-    Invoke-Native $log cmake @('--build', $build, '-j', $Jobs, '--target', 'whisper-cli')
-    Publish-Engine 'whisper' {
-        param($dir)
-        Copy-Item (Join-Path $build 'bin\whisper-cli.exe') (Join-Path $dir 'bin')
-        Copy-CudaRuntime (Join-Path $dir 'bin')
-        Copy-Item (Join-Path $src 'LICENSE') (Join-Path $dir 'LICENSE-whisper.cpp.txt')
-        Set-Content -Path (Join-Path $dir 'BUILD_INFO.txt') -Encoding utf8 `
-            -Value "whisper.cpp $WhisperCppCommit`nbackend $Backend`ncuda-arch $CudaArch"
-    }
-}
-
 function Initialize-Vcpkg {
     $root = Join-Path $Work 'vcpkg'
     if (-not (Test-Path (Join-Path $root '.git'))) {
@@ -350,7 +317,7 @@ function Build-Cohere {
 function Get-Models {
     foreach ($entry in $Models) {
         $rel, $url, $sha = $entry -split '\|'
-        if ($SkipNemo -and ($rel.StartsWith('nemotron-') -or $rel.StartsWith('cohere-'))) { continue }
+        if ($SkipNemo -and $rel.StartsWith('nemotron-')) { continue }
         $path = Join-Path $ModelsDir $rel
         if ((Test-Path $path) -and ((Get-FileHash -Algorithm SHA256 $path).Hash -eq $sha.ToUpper())) {
             Log "取得済み: $rel"
@@ -393,19 +360,18 @@ if (-not $SkipBuild) {
         $env:Path = "$(Join-Path $env:CUDA_PATH 'bin');$env:Path"
     }
     Import-MsvcEnvironment
-    Build-Whisper
+    Build-Cohere
     if (-not $SkipNemo) {
-        Build-Cohere
         Build-Nemo
     }
 }
 if (-not $SkipModels) { Get-Models }
 
 Log '完了'
-Log "  whisper-cli : $EnginesDir\whisper\bin\whisper-cli.exe"
+Log "  lott-cohere : $EnginesDir\cohere\bin\lott-cohere.exe"
 if (-not $SkipNemo) { Log "  nemo-speech : $EnginesDir\nemo\bin\nemo-speech.exe" }
 if (-not $SkipModels) {
-    if ($SkipNemo) { Log "  models      : $ModelsDir\whisper-ggml\" }
-    else { Log "  models      : $ModelsDir\whisper-ggml\, $ModelsDir\nemotron-3-diarization\" }
+    Log "  models      : $ModelsDir\cohere-transcribe-2.0\"
+    if (-not $SkipNemo) { Log "  models      : $ModelsDir\nemotron-3-diarization\" }
 }
 Log "ビルドログ: $Logs"

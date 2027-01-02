@@ -77,11 +77,9 @@ import {
   type SetupProgressEvent
 } from './setup-state';
 import {
-  buildVoiceInputContext,
   normalizeVoiceInputCandidates,
   normalizeVoiceInputErrorMessage,
-  prepareVoiceInput,
-  type VoiceInputContext
+  prepareVoiceInput
 } from './voice-input';
 import {
   appendRuntimeEstimateSampleValue,
@@ -185,7 +183,7 @@ import { MatToolbarModule } from '@angular/material/toolbar';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { save, open } from '@tauri-apps/plugin-dialog';
 import { getVersion } from '@tauri-apps/api/app';
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { environment } from '../environments/environment';
 
@@ -399,13 +397,16 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   readonly importStatusMessage = signal<string>('');
   readonly importExpectedAudioFileName = signal<string>('');
   readonly resultSource = signal<'transcription' | 'json' | null>(null);
-  readonly diarization = signal<boolean>(true);
   readonly speakerCount = signal<number>(2);
   readonly diarizationDevice = signal<TranscriptionDeviceOption>('cuda');
   readonly transcriptionModel = 'cohere_2b_q8';
   readonly transcriptionLanguage = signal<string>('ja');
   readonly transcriptionLanguageUnsupported = computed(() => !isSupportedTranscriptionLanguage(this.transcriptionLanguage()));
   readonly voiceInputLanguage = signal('ja');
+  readonly effectiveVoiceInputLanguage = computed(() =>
+    this.editorOnlyBuild ? this.voiceInputLanguage() : this.transcriptionLanguage()
+  );
+  readonly showTranscriptionInfoInEnglish = computed(() => this.effectiveVoiceInputLanguage() === 'en');
   readonly transcriptionDevice = signal<TranscriptionDeviceOption>('cuda');
   // 編集UIの「+、」「+。」ボタンが挿入する句読点。日本語のときは全角（、。）、
   // それ以外の言語では半角（, .）。判定は結果が実際に文字起こしされた言語を優先し、
@@ -564,6 +565,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   readonly diarizationSetupVisible = signal<boolean>(false);
   readonly voiceInputRecordingSegmentId = signal<number | null>(null);
   readonly voiceInputProcessingSegmentId = signal<number | null>(null);
+  readonly voiceInputModelLoading = signal(false);
   readonly voiceInputFeedbackSegmentId = signal<number | null>(null);
   readonly voiceInputCandidates = signal<{ segmentId: number; candidates: string[] } | null>(null);
   readonly voiceInputStatus = signal<string>('');
@@ -582,12 +584,19 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   readonly editorVoiceInputPackProgressMap = signal<Record<string, SetupProgressEvent>>({});
   readonly editorVoiceInputAvailable = computed(
     () => this.editorVoiceInputPackStatus()?.installed === true
+      && isSupportedTranscriptionLanguage(this.effectiveVoiceInputLanguage())
   );
-  readonly editorVoiceInputUnavailableTooltip = computed(() =>
-    editorVoiceInputUnavailableTooltipValue(this.editorVoiceInputPackChecked())
-  );
+  readonly editorVoiceInputUnavailableTooltip = computed(() => {
+    if (!isSupportedTranscriptionLanguage(this.effectiveVoiceInputLanguage())) {
+      return '設定で文字起こしの対象言語を選び直してください。';
+    }
+    if (!this.editorOnlyBuild && this.editorVoiceInputPackChecked()) {
+      return '音声入力を使うには、セットアップでCohereモデルを準備してください。';
+    }
+    return editorVoiceInputUnavailableTooltipValue(this.editorVoiceInputPackChecked());
+  });
   readonly editorVoiceInputDevControlsVisible = computed(
-    () => this.isDevModeBuild && this.isTauriRuntime()
+    () => this.editorOnlyBuild && this.isDevModeBuild && this.isTauriRuntime()
   );
   readonly editorVoiceInputInstallPercent = computed(() => {
     return aggregateDownloadProgressPercent(Object.values(this.editorVoiceInputPackProgressMap()));
@@ -599,7 +608,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
       setupChecked: this.allSetupChecked(),
       status: this.allSetupStatus(),
       transcriptionTabVisible: this.transcriptionTabVisible(),
-      diarizationRequested: this.diarization()
+      diarizationRequested: true
     });
   });
   readonly transcriptionTabDisabled = computed(() => {
@@ -1517,9 +1526,9 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     if (!this.editorVoiceInputPackChecked()) {
       await this.checkEditorVoiceInputPackStatus();
     }
-    if (this.editorVoiceInputPackStatus()?.installed !== true) {
+    if (!this.editorVoiceInputAvailable()) {
       this.snackBar.open(
-        editorVoiceInputUnavailableTooltipValue(true),
+        this.editorVoiceInputUnavailableTooltip(),
         undefined,
         { duration: 5000 }
       );
@@ -2124,7 +2133,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     this.runningProgress.set(0);
     this.displayProgress.set(0);
     this.runningStepCurrent.set(0);
-    this.runningStepTotal.set(getProgressStageOrderValue(this.diarization()).length);
+    this.runningStepTotal.set(getProgressStageOrderValue(true).length);
     this.proofreadRunning.set(false);
     this.proofreadEditingLocked.set(false);
     this.proofreadStatus.set('');
@@ -2177,7 +2186,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
           request: {
             runId,
             audioPath: this.selectedAudioPath(),
-            diarization: this.diarization(),
+            diarization: true,
             speakerCount: this.speakerCount(),
             device: requestedDevice,
             model: this.transcriptionModel,
@@ -2263,7 +2272,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
             this.recordEstimateSample({
               audioSeconds,
               elapsedSeconds: elapsed,
-              diarization: this.diarization(),
+              diarization: true,
               device: this.normalizeTranscriptionDevice(
                 this.lastObservedTranscriptionDevice ?? this.effectiveSpeechDevice()
               ),
@@ -2971,7 +2980,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   }
 
   isDiarizationModelMissing(): boolean {
-    return this.diarization() && isDiarizationModelMissingValue(
+    return isDiarizationModelMissingValue(
       this.diarizationModelChecked(),
       this.diarizationModelExists(),
       this.diarizationModelHasConfig()
@@ -3009,7 +3018,9 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     await this.checkTranscriptionRuntimeSupport();
     void this.ensureSetupProgressListener();
     await this.checkAllSetupStatus();
-    await this.checkEditorVoiceInputPackStatus();
+    if (this.editorOnlyBuild || !this.isTauriRuntime()) {
+      await this.checkEditorVoiceInputPackStatus();
+    }
     // ここ以降は直前までの await で実行コンテキストが Angular ゾーン外に出ている。
     // 画面表示を左右する signal（タブ表示を gate する runtimeCheckDone と
     // activeTabIndex）の更新を ngZone.run で包み、確定済みの値で変更検知を
@@ -3022,6 +3033,20 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     // （GPU 未検出バナーが古いまま残り、最前面化で初めて消える）。確定値を即座に反映させる
     // ため、同期的な変更検知を一度だけ強制する。
     this.appRef.tick();
+    if (this.isTauriRuntime()) {
+      void this.offerWhisperCleanup();
+    }
+  }
+
+  private async offerWhisperCleanup(): Promise<void> {
+    try {
+      const message = await invoke<string | null>('offer_whisper_cleanup');
+      if (message) {
+        this.ngZone.run(() => this.snackBar.open(message, '閉じる', { duration: 0 }));
+      }
+    } catch (error) {
+      this.ngZone.run(() => this.snackBar.open(this.normalizeErrorMessage(error), '閉じる', { duration: 0 }));
+    }
   }
 
   /**
@@ -3140,7 +3165,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   }
 
   async installEditorVoiceInputPack(): Promise<void> {
-    if (this.setupRunning() || this.editorVoiceInputPackInstalling()) return;
+    if (!this.editorOnlyBuild || this.setupRunning() || this.editorVoiceInputPackInstalling()) return;
     await this.performInstallEditorVoiceInputPack();
   }
 
@@ -3173,7 +3198,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
   async devDeleteEditorVoiceInputPack(): Promise<void> {
     if (!this.editorVoiceInputDevControlsVisible() || this.editorVoiceInputPackDeleting()) return;
     const ok = window.confirm(
-      'ダウンロード済みのWhisper large-v3-turboモデルと無音検出モデルを削除します。Whisper実行ファイルは削除しません。'
+      '開発版で共用するCohere Q8モデルを削除します。Full版の文字起こしのテストでも再取得が必要になります。'
     );
     if (!ok) return;
     this.editorVoiceInputPackDeleting.set(true);
@@ -3227,6 +3252,10 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     }
     // セットアップでモデルが揃った後に、起動時の「準備が済んでいません」表示が残らないようにする
     await this.refreshGgmlSpeechStatus();
+    if (!this.editorOnlyBuild) {
+      // Full 版ではファイル文字起こしとマイク入力がモデルを共用する。
+      await this.checkEditorVoiceInputPackStatus();
+    }
   }
 
   private applySetupStatusProjection(projection: ReturnType<typeof projectSetupStatus>): void {
@@ -3451,7 +3480,7 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
           this.diarizationStage.set('完了');
         }
 
-        const step = resolveStepForStageValue(stage, this.diarization());
+        const step = resolveStepForStageValue(stage, true);
         if (step > 0) {
           this.runningStepCurrent.set(Math.max(this.runningStepCurrent(), step));
         }
@@ -4286,15 +4315,6 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     );
   }
 
-  private async isVoiceInputModelLoaded(): Promise<boolean> {
-    if (!this.isTauriRuntime()) return false;
-    try {
-      return await invoke<boolean>('get_voice_input_server_status');
-    } catch {
-      return false;
-    }
-  }
-
   async toggleVoiceInputForSegment(
     segmentId: number,
     textInputEl: HTMLInputElement | HTMLTextAreaElement
@@ -4402,25 +4422,25 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
     }
     this.voiceInputProcessingSegmentId.set(segmentId);
     this.voiceInputFeedbackSegmentId.set(segmentId);
-    const whisperVoiceInputBuild = this.vulkanBuild() || this.editorOnlyBuild;
-    if (whisperVoiceInputBuild) {
-      this.voiceInputStatus.set('文字起こし中...');
-    } else {
-      const modelLoaded = await this.isVoiceInputModelLoaded();
-      this.voiceInputStatus.set(modelLoaded
-        ? '候補を生成中...'
-        : 'モデルを読み込んでいます。1回目は時間がかかります...');
-    }
+    this.voiceInputModelLoading.set(true);
+    this.voiceInputStatus.set('モデルを読み込んでいます…');
     this.voiceInputError.set('');
+    let progress: Channel<'loadingModel' | 'transcribing'> | undefined;
     try {
-      const context = whisperVoiceInputBuild ? null : this.buildVoiceInputContext(segmentId);
+      progress = new Channel();
+      progress.onmessage = phase => {
+        this.ngZone.run(() => {
+          const loading = phase === 'loadingModel';
+          this.voiceInputModelLoading.set(loading);
+          this.voiceInputStatus.set(loading ? 'モデルを読み込んでいます…' : '文字起こし中...');
+        });
+      };
       const response = await invoke<EditorVoiceInputResponse>('generate_editor_voice_input_candidates', {
         request: {
           wavBase64: prepared.wavBase64,
-          maxCandidates: 3,
-          language: this.voiceInputLanguage(),
-          ...(context ? { context } : {})
+          language: this.effectiveVoiceInputLanguage()
         },
+        progress,
       });
       const candidates = normalizeVoiceInputCandidates(response.candidates);
       if (candidates.length === 0) {
@@ -4429,30 +4449,18 @@ export class AppComponent implements OnDestroy, OnInit, AfterViewInit {
         this.voiceInputCandidates.set(null);
       } else {
         this.voiceInputCandidates.set({ segmentId, candidates });
-        this.voiceInputStatus.set('');
         this.voiceInputFeedbackSegmentId.set(segmentId);
       }
     } catch (error) {
       this.voiceInputCandidates.set(null);
-      this.voiceInputStatus.set('');
       const message = normalizeVoiceInputErrorMessage(error);
       this.voiceInputError.set(message);
     } finally {
+      if (progress) progress.onmessage = () => {};
+      this.voiceInputModelLoading.set(false);
+      this.voiceInputStatus.set('');
       this.voiceInputProcessingSegmentId.set(null);
     }
-  }
-
-  private buildVoiceInputContext(segmentId: number): VoiceInputContext | null {
-    const rows = this.segmentRows;
-    const editedMap = this.editedSegmentTextMap();
-    return buildVoiceInputContext(
-      rows,
-      this.result()?.segments ?? [],
-      segmentId,
-      this.segmentRowNumberMap(),
-      (segment) => this.displaySpeaker(this.getAssignedSpeakerKey(segment)),
-      (segment) => this.getEditableTextFromMap(segment, editedMap)
-    );
   }
 
   private cleanupVoiceInputRecording(clearStatus: boolean): void {

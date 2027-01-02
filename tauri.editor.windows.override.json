@@ -25,7 +25,7 @@
       "../THIRD_PARTY_LICENSES.md",
       "../licenses",
       "resources/proofread/punctuation_rules",
-      "resources/speech-engines/whisper",
+      "resources/speech-engines/cohere",
       "resources/speech-engines/vulkan-loader"
     ],
     "windows": {

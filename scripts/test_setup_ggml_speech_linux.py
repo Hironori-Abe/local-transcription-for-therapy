@@ -18,14 +18,14 @@ class FinalizeTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.engines = self.root / "engines"
-        self.bin = self.engines / "whisper/bin"
+        self.bin = self.engines / "cohere/bin"
         self.bin.mkdir(parents=True)
-        self.exe = self.bin / "whisper-cli"
+        self.exe = self.bin / "lott-cohere"
         source = self.root / "probe.c"
         source.write_text("#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n")
         subprocess.run(["cc", "-fopenmp", str(source), "-o", str(self.exe)], check=True)
         (self.bin / "LICENSE-probe.txt").write_text("Non-ELF files must not be patched.\n")
-        (self.bin / "probe-link").symlink_to("whisper-cli")
+        (self.bin / "probe-link").symlink_to("lott-cohere")
         self.env = dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache"))
 
     def run_setup(self, env=None, extra=()):

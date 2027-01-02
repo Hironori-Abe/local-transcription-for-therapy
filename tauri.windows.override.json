@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "resources": [
+      "../LICENSE",
+      "../NOTICE",
+      "../THIRD_PARTY_LICENSES.md",
+      "../licenses",
+      "resources/proofread/punctuation_rules",
+      "resources/ffmpeg",
+      "resources/speech-engines/cohere",
+      "resources/speech-engines/nemo",
+      "resources/speech-engines/vulkan-loader"
+    ]
+  }
+}

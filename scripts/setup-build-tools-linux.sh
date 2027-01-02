@@ -2,7 +2,7 @@
 # setup-build-tools-linux.sh
 # Windows の setup-build-tools.bat（NSIS）に相当する Linux 版ビルドスクリプト。
 # .deb / .AppImage パッケージを配布ライン別にビルドする。
-# 引数無しは Full（transcribe.cpp、NeMo-Speech.cpp、whisper.cpp の Vulkan 版）、--editor は Editor。
+# 引数無しは Full（transcribe.cpp、NeMo-Speech.cpp の Vulkan 版）、--editor は Editor。
 #
 # 手順: ggml 音声エンジン（Vulkan）のビルドと配置 -> LGPL ffmpeg（Full のみ）-> ライセンス収集
 #       -> tauri build（deb + appimage）-> AppImage の再パッケージ（EGL / GTK IME / GStreamer の補正と検証）
@@ -29,7 +29,7 @@ usage() {
 Usage: $0 [--editor] [--dry-run]
 
   (デフォルト) Full 版 .deb / .AppImage をビルドします（Vulkan: NVIDIA / AMD / Intel 共通、GPU が無ければ CPU）。
-  --editor     軽量 Editor 版をビルドします（whisper.cpp のみ同梱）。
+  --editor     軽量 Editor 版をビルドします（音声エンジンは transcribe.cpp のみ同梱）。
   --vulkan     Full 版の旧称です（デフォルトと同じ）。
   --dry-run    ビルドせず、選択した設定・AppDir 選別・規約名の生成予定だけを表示します。
   -h, --help   このヘルプを表示します。
@@ -210,20 +210,17 @@ echo "[INFO] ggml 音声エンジン（Vulkan）を準備中: bash scripts/setup
 # 別の配布ラインで置いたエンジンが残らないよう、同梱先は毎回作り直す（ビルドキャッシュは別ディレクトリ）
 rm -rf "$ENGINES_DIR"
 bash scripts/setup-ggml-speech-linux.sh "${ENGINE_ARGS[@]}"
-if [[ ! -x "$ENGINES_DIR/whisper/bin/whisper-cli" ]]; then
-  echo "[ERROR] whisper-cli が配置されていません: $ENGINES_DIR/whisper/bin/whisper-cli" >&2
+if [[ ! -x "$ENGINES_DIR/cohere/bin/lott-cohere" ]]; then
+  echo "[ERROR] lott-cohere が配置されていません: $ENGINES_DIR/cohere/bin/lott-cohere" >&2
   exit 1
 fi
 if [[ "$BUILD_VARIANT" == "editor" ]]; then
-  if [[ -e "$ENGINES_DIR/nemo" || -e "$ENGINES_DIR/cohere" ]]; then
-    echo "[ERROR] Editor 版の音声エンジンには whisper.cpp のみを同梱します。" >&2
+  if [[ -e "$ENGINES_DIR/nemo" ]]; then
+    echo "[ERROR] Editor 版の音声エンジンには transcribe.cpp のみを同梱します。" >&2
     exit 1
   fi
 elif [[ ! -x "$ENGINES_DIR/nemo/bin/nemo-speech" ]]; then
   echo "[ERROR] nemo-speech が配置されていません: $ENGINES_DIR/nemo/bin/nemo-speech" >&2
-  exit 1
-elif [[ ! -x "$ENGINES_DIR/cohere/bin/lott-cohere" ]]; then
-  echo "[ERROR] lott-cohere が配置されていません: $ENGINES_DIR/cohere/bin/lott-cohere" >&2
   exit 1
 fi
 # --- フォールバック用 Vulkan ローダー（Ubuntu の libvulkan1）---
@@ -426,20 +423,21 @@ if compgen -G "$APPIMAGE_DIR/*.AppDir" >/dev/null 2>&1; then
       echo "[INFO] $(basename "$out"): libreadline/libhistory は含まれていません（ホスト /bin/sh 保護）"
 
       # --- ggml エンジンが AppDir に入っていることの検査 ---
-      if ! find "$appdir" -type f -name whisper-cli -perm -u+x | grep -q .; then
-        echo "[ERROR] AppDir に whisper-cli がありません。tauri の resources 設定を確認してください。" >&2
+      if ! find "$appdir" -type f -name lott-cohere -perm -u+x | grep -q .; then
+        echo "[ERROR] AppDir に lott-cohere がありません。tauri の resources 設定を確認してください。" >&2
+        exit 1
+      fi
+      if find "$appdir" -type f -name whisper-cli | grep -q .; then
+        echo "[ERROR] AppDir に不要な whisper-cli が含まれています。" >&2
         exit 1
       fi
       if [[ "$BUILD_VARIANT" == "editor" ]]; then
-        if find "$appdir" -type f \( -name nemo-speech -o -name lott-cohere \) | grep -q .; then
-          echo "[ERROR] Editor 版の AppDir の音声エンジンには whisper.cpp のみを同梱します。" >&2
+        if find "$appdir" -type f -name nemo-speech | grep -q .; then
+          echo "[ERROR] Editor 版の AppDir に不要な nemo-speech が含まれています。" >&2
           exit 1
         fi
       elif ! find "$appdir" -type f -name nemo-speech -perm -u+x | grep -q .; then
         echo "[ERROR] Full 版の AppDir に nemo-speech がありません。" >&2
-        exit 1
-      elif ! find "$appdir" -type f -name lott-cohere -perm -u+x | grep -q .; then
-        echo "[ERROR] Full 版の AppDir に lott-cohere がありません。" >&2
         exit 1
       fi
 
@@ -621,6 +619,6 @@ echo ""
 if [[ "$BUILD_VARIANT" == "editor" ]]; then
   echo "[INFO] マイク入力を使う場合は、アプリの設定画面から音声入力パックを取得してください。"
 else
-  echo "[INFO] 初回起動後に、セットアップ画面から Cohere と Nemotron のモデルを取得してください。マイク入力パックは設定画面から任意で取得できます。"
+  echo "[INFO] 初回起動後に、セットアップ画面から Cohere と Nemotron のモデルを取得してください。Cohere はマイク入力でも使います。"
 fi
 echo "[INFO] GPU 実行にはホスト側の Vulkan ドライバー（GPU 用 ICD）が必要です。無ければ CPU で動作します（libvulkan.so.1 がホストに無い場合は同梱のフォールバックを使います）。"

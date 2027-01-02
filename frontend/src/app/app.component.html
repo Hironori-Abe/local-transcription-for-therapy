@@ -6,6 +6,15 @@
   <input id="browser-reader-audio-input" type="file" accept=".wav,.mp3,.m4a,.flac,.ogg,.aac,.mp4,.webm"
     (change)="onBrowserReaderAudioSelected($event)" hidden />
 
+  @if (voiceInputModelLoading()) {
+    <div class="confirm-overlay">
+      <mat-card class="voice-input-model-loading" role="status">
+        <mat-spinner diameter="42" aria-hidden="true"></mat-spinner>
+        <p>モデルを読み込んでいます…</p>
+      </mat-card>
+    </div>
+  }
+
   <!-- 地域選択テンプレート（設定タブ・セットアップブロックで共用） -->
   <ng-template #locationSelectionTpl>
     <div class="actions-row settings-llm-row">
@@ -150,8 +159,6 @@
             <button mat-stroked-button (click)="onRecheckAllSetupStatus()">
               再チェック
             </button>
-            <button mat-stroked-button *ngIf="allSetupStatus()?.cohere2bQ8 && !allSetupStatus()?.diarization"
-              (click)="diarization.set(false)">話者分離なしで続ける</button>
           </div>
 
           <!-- 実行中表示 -->
@@ -202,13 +209,10 @@
             </div>
 
             <div class="prompt-row">
-              <button mat-stroked-button [attr.aria-pressed]="diarization()"
-                [disabled]="transcriptionPipelineRunning() || proofreadRunning() || diarizationRunning()"
-                (click)="diarization.set(!diarization())">話者分離 {{ diarization() ? 'オン' : 'オフ' }}</button>
               <mat-form-field appearance="outline" class="speaker-count-field">
                 <mat-label>話者数</mat-label>
                 <mat-select
-                  [disabled]="!diarization() || running() || proofreadRunning() || diarizationRunning() || isDiarizationModelMissing()"
+                  [disabled]="running() || proofreadRunning() || diarizationRunning() || isDiarizationModelMissing()"
                   [value]="speakerCount()" (valueChange)="onSpeakerCountChange($event)">
                   <mat-option *ngFor="let count of speakerCountOptions" [value]="count">
                     {{ count }}
@@ -421,8 +425,7 @@
                 <ng-container *ngIf="legacyCudaData().length > 0">
                   <p class="estimate-line">
                     以前の版で使っていたデータが残っています（合計 {{ legacyCudaDataTotalLabel() }}）。この版では使いません。不要であれば削除できます。
-                    現在のWhisper音声入力モデルは削除しません。
-                    <ng-container *ngIf="vulkanBuild()">この版の音声認識・話者分離モデルは削除しません。</ng-container>
+                    この版の音声認識モデルと話者分離モデルは削除しません。
                   </p>
                   <ul class="legacy-data-list">
                     <li *ngFor="let item of legacyCudaDataGroups()">{{ item.label }}（{{ formatLegacyDataSize(item.bytes) }}）</li>
@@ -446,7 +449,7 @@
             </ng-container>
 
             <!-- マイク入力の任意パック -->
-            <ng-container *ngIf="editorOnlyBuild || vulkanBuild()">
+            <ng-container *ngIf="editorOnlyBuild">
               <div class="section-separator"><span>音声入力パック</span></div>
               <div class="voice-input-pack-panel">
                 <div class="actions-row settings-llm-row">
@@ -465,15 +468,15 @@
                     <mat-icon class="setup-comp-icon material-symbols-outlined"
                       [class.setup-comp-ok]="editorVoiceInputPackStatus()?.installed"
                       [class.setup-comp-missing]="!editorVoiceInputPackStatus()?.installed"
-                      [class.setup-comp-downloading]="editorVoiceInputPackComponentProgress('whisper_turbo')?.status === 'downloading'">{{
-                      editorVoiceInputPackComponentProgress('whisper_turbo')?.status === 'downloading' ? 'downloading' :
+                      [class.setup-comp-downloading]="editorVoiceInputPackComponentProgress('cohere_2b_q8')?.status === 'downloading'">{{
+                      editorVoiceInputPackComponentProgress('cohere_2b_q8')?.status === 'downloading' ? 'downloading' :
                       editorVoiceInputPackStatus()?.installed ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
-                    <span class="setup-comp-name">音声認識モデル（Whisper large-v3-turbo・無音検出）</span>
-                    <span class="setup-comp-size">約1.6GB</span>
+                    <span class="setup-comp-name">音声認識モデル（Cohere Transcribe 2.0 2B Q8_0）</span>
+                    <span class="setup-comp-size">約2.35GB</span>
                     <span class="setup-comp-progress"
-                      [class.setup-comp-progress-error]="editorVoiceInputPackComponentProgress('whisper_turbo')?.status === 'error'"
-                      [class.setup-comp-progress-done]="editorVoiceInputPackComponentProgress('whisper_turbo')?.status === 'done' || editorVoiceInputPackComponentProgress('whisper_turbo')?.status === 'skipped'"
-                      *ngIf="editorVoiceInputPackComponentProgress('whisper_turbo') as p">{{ p.message }}</span>
+                      [class.setup-comp-progress-error]="editorVoiceInputPackComponentProgress('cohere_2b_q8')?.status === 'error'"
+                      [class.setup-comp-progress-done]="editorVoiceInputPackComponentProgress('cohere_2b_q8')?.status === 'done' || editorVoiceInputPackComponentProgress('cohere_2b_q8')?.status === 'skipped'"
+                      *ngIf="editorVoiceInputPackComponentProgress('cohere_2b_q8') as p">{{ p.message }}</span>
                   </div>
                 </div>
                 <div *ngIf="editorVoiceInputPackInstalling()" class="voice-input-pack-progress">
@@ -486,7 +489,7 @@
                 </p>
                 <p class="reader-hint voice-input-pack-note"
                   *ngIf="editorVoiceInputPackChecked() && !editorVoiceInputPackStatus()?.installed">
-                  未導入の場合は、Whisper large-v3-turbo と無音検出モデルを合わせて約1.6GBダウンロードします。
+                  未導入の場合は、Cohere Q8モデル（約2.35GB）をダウンロードします。
                 </p>
                 <p class="copy-status error-text" *ngIf="editorVoiceInputPackProgressMap()['_error'] as e">{{ e.message }}</p>
                 <div *ngIf="editorVoiceInputPackDeleteResult() as r" class="dev-delete-result">
@@ -525,7 +528,7 @@
                     [disabled]="editorVoiceInputPackInstalling() || editorVoiceInputPackDeleting()"
                     (click)="devDeleteEditorVoiceInputPack()">
                     <mat-icon class="material-symbols-outlined">delete</mat-icon>
-                    Whisperモデルを削除
+                    Cohereモデルを削除
                   </button>
                   <span *ngIf="editorVoiceInputPackDeleting()" class="copy-status">削除中...</span>
                 </div>
@@ -553,6 +556,28 @@
               <p><strong>会社名:</strong> 合同会社学幸社</p>
             </div>
 
+            <div class="info-section" [attr.lang]="showTranscriptionInfoInEnglish() ? 'en' : 'ja'">
+              @if (showTranscriptionInfoInEnglish()) {
+                <p class="info-section-title">Transcription and voice input</p>
+                @if (editorOnlyBuild) {
+                  <p>Open, edit, and export saved JSON files. With the optional voice input pack, Cohere transcribes microphone recordings in verbatim mode using a compatible GPU when available and the CPU otherwise.</p>
+                  <p>Japanese is the default recognition language. In Settings, you can choose automatic language selection or one of the 14 supported languages.</p>
+                } @else {
+                  <p>LoTT transcribes audio files using Cohere Transcribe 2.0 in verbatim mode and uses Nemotron to identify who spoke when. Japanese is the default recognition language. In Settings, you can choose automatic language selection or one of the 14 supported languages.</p>
+                }
+                <p>An internet connection is required to download the AI models. Once the models are downloaded and set up, transcription and all other processing take place on your PC without an internet connection.</p>
+              } @else {
+                <p class="info-section-title">文字起こしと音声入力</p>
+                @if (editorOnlyBuild) {
+                  <p>保存済みの JSON を読み込み、編集・書き出しができます。任意の音声入力パックを取得すると、Cohere の逐語モードでマイク録音を文字にできます。対応する GPU があれば GPU で処理し、使えない場合は CPU で処理します。</p>
+                  <p>認識言語の既定は日本語です。設定で自動選択または対応する14言語を選べます。</p>
+                } @else {
+                  <p>音声ファイルはCohere Transcribe 2.0の逐語モードで文字起こしし、Nemotronで話者を推定します。認識言語の既定は日本語ですが、設定で自動選択または対応する14言語から望むものを選べます。</p>
+                }
+                <p>AIモデルの取得には、インターネット接続が必要です。取得・準備後は、文字起こし等すべての処理はPC内で完結し、インターネット接続は不要になります。</p>
+              }
+            </div>
+
             <div class="info-section">
               <p class="info-section-title">オープンソースライセンス表記</p>
               <p>本アプリは以下を含むオープンソースソフトウェアを利用しています。</p>
@@ -560,32 +585,25 @@
                 <li>Tauri（Apache-2.0 / MIT）</li>
                 <li>Angular / Angular Material（MIT）</li>
                 <li>transcribe.cpp / ggml（MIT）<br>
-                  文字起こしに使用。</li>
-                <li>whisper.cpp / ggml（MIT, ggml-org）<br>
-                  マイク入力に使用。</li>
-                <li>NeMo-Speech.cpp（Apache-2.0, NVIDIA）/ sentencepiece（Apache-2.0）<br>
+                  {{ editorOnlyBuild ? 'マイク入力に使用。' : '文字起こしとマイク入力に使用。' }}</li>
+                <li *ngIf="!editorOnlyBuild">NeMo-Speech.cpp（Apache-2.0, NVIDIA）/ sentencepiece（Apache-2.0）<br>
                   話者分離に使用。</li>
-                <li>FFmpeg CLI（LGPLv3, BtbN LGPL build）<br>
+                <li *ngIf="!editorOnlyBuild">FFmpeg CLI（LGPLv3, BtbN LGPL build）<br>
                   音声デコード / WAV 変換に使用。</li>
               </ul>
-              <p>各コンポーネントの著作権表示、ライセンス条件、FFmpeg の取得元・ハッシュ・configure 情報は、それぞれの配布物・公式情報および同梱ファイルに従います。</p>
             </div>
 
             <div class="info-section">
               <p class="info-section-title">モデルのライセンス・帰属表示</p>
               <ul>
                 <li>
-                  文字起こしモデル: Cohere Transcribe 2.0 2B Q8_0（Apache-2.0 / Cohere Labs）。GGUF 形式
+                  {{ editorOnlyBuild ? 'マイク入力モデル' : '文字起こし・マイク入力モデル' }}:
+                  Cohere Transcribe 2.0 2B（Apache-2.0 / Cohere・Cohere Labs）、
+                  handy-computer による GGUF 変換版（Q8_0）。
                 </li>
-                <li>
-                  マイク入力モデル: OpenAI Whisper large-v3-turbo（MIT / OpenAI）。ggml 形式（<code>ggerganov/whisper.cpp</code>）
-                </li>
-                <li>
-                  マイク入力の無音検出モデル: Silero VAD（MIT）。ggml 形式（<code>ggml-org/whisper-vad</code>）
-                </li>
-                <li>
+                <li *ngIf="!editorOnlyBuild">
                   話者分離モデル: NVIDIA Nemotron-3-Diarization（OpenMDW-1.1）<br>
-                  本アプリはモデルを改変せず、推論にのみ利用しています。
+                  NVIDIA が配布する GGUF 版（Q8_0）を使用しています。
                 </li>
               </ul>
               <p>

@@ -170,7 +170,8 @@ int run(const std::vector<std::string> &args) {
     if (samples.size() > size_t(std::numeric_limits<int>::max())) return 2;
     transcribe_run_params run_params;
     transcribe_run_params_init(&run_params);
-    run_params.language = args[3].c_str();
+    // transcribe.cpp uses a null language hint for automatic recognition.
+    run_params.language = args[3] == "auto" ? nullptr : args[3].c_str();
     run_params.timestamps = TRANSCRIBE_TIMESTAMPS_WORD;
     run_params.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM;
     if (!samples.empty()) {

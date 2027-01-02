@@ -29,7 +29,7 @@
 - App shell: Tauri 2 (Rust)
 - Frontend: Angular 22 + Angular Material
 - ASR: transcribe.cpp（Cohere Transcribe 2.0 2B Q8_0。Vulkan ビルドを同梱）
-- マイク入力: whisper.cpp（Whisper large-v3-turbo + Silero VAD）
+- マイク入力: transcribe.cpp（Cohere Transcribe 2.0 2B Q8_0）
 - Diarization: NeMo-Speech.cpp + Nemotron-3-Diarization（ggml。Vulkan ビルドを同梱）
 - GPU: NVIDIA / AMD / Intel を Vulkan で共通に扱う。Vulkan の GPU が無い場合は CPU で動かす
 - 校正: Rust のローカルルール（句読点付与）。LLM・llama.cpp・Gemma・Python は使わない・同梱しない
@@ -39,11 +39,11 @@ CUDA 版・AMD (ROCm) 版・CPU 版、Python サイドカー、faster-whisper、
 
 ## Runtime Defaults
 
-- language: `ja`（既定）。選択可能コードは `ja, en, zh, ko, ar, de, el, es, fr, it, nl, pl, pt, vi`。自動検出は行わない
+- language: `ja`（既定）。選択可能コードは `auto, ja, en, zh, ko, ar, de, el, es, fr, it, nl, pl, pt, vi`。`auto` では Cohere に言語を指定しない。Nemotron は言語指定なしで話者分離する
 - ASR model: `cohere_2b_q8`（Cohere Transcribe 2.0 2B Q8_0、逐語モード）
 - device: 自動。Vulkan の GPU があれば GPU、無ければ CPU（起動時に CPU 要件を確認し、GPU ドライバーの問題があれば案内する）
 - word_timestamps: 話者交代位置での分割に使う（設計は `docs/ggml-speech-engine-design.md`）
-- diarization: UI既定 `ON`
+- diarization: Full 版の文字起こしでは常に実行する。話者数は画面で選択できる
 
 話者表示の初期値:
 
@@ -104,10 +104,10 @@ scripts\run-dev-editor.bat   rem Editor 版
 
 補足:
 
-- エンジンの配置先（dev）は `python_sidecar/speech-engines/{whisper,cohere,nemo}/`、モデルは `python_sidecar/models/`。詳細は `docs/ggml-speech-engine-design.md`
+- エンジンの配置先（dev）は `python_sidecar/speech-engines/{cohere,nemo}/`、モデルは `python_sidecar/models/`。詳細は `docs/ggml-speech-engine-design.md`
 - 開発用 Angular dev server は `127.0.0.1` にだけ bind する
 - Full 版（identifier `net.gakkousya.lott`）と Editor 版（`net.gakkousya.lott-editor`）はフロントの `buildVariant`（`'vulkan'` = Full、`'editor'`）と Rust の `is_vulkan_build` / `is_editor_build`（identifier に `editor` を含むか）で見分ける。Cargo feature による切り替えは無い
-- 同梱物（Full）: `resources/speech-engines`（transcribe.cpp / whisper.cpp / NeMo-Speech.cpp / Vulkan ローダー）、`resources/ffmpeg`、必要な VC++ ランタイム。**Python と llama-server は同梱しない**。暗号化保存・ルールベース校正・モデル取得は Rust
+- 同梱物（Full）: `resources/speech-engines`（transcribe.cpp / NeMo-Speech.cpp / Vulkan ローダー）、`resources/ffmpeg`、必要な VC++ ランタイム。**Python と llama-server は同梱しない**。暗号化保存・ルールベース校正・モデル取得は Rust
 - 初回セットアップは Cohere と Nemotron（Rust で固定 revision・SHA-256 検証・中断再開。トークン不要）。既存の Nemotron を再利用する。マイク入力パックは設定から任意に取得する
 - 開発用の環境変数（デバッグビルドのみ有効）: `LOTT_DEV_CPU_STARTUP_SCENARIO`（`memory|avx2|threads|all|notice`。CPU 要件不足と、要件充足時に通常起動することの確認）、`LOTT_DEV_GPU_DRIVER_SCENARIO`（`missing|old`。GPU ドライバー案内の再現）
 
@@ -124,7 +124,7 @@ bash scripts/run-dev-editor.sh         # Editor 版（127.0.0.1:4203）
 ```
 
 - `setup-dev.sh` のオプション: `-y --skip-apt --skip-rust --only-rust --skip-engines --skip-models --editor`。システムパッケージ（Tauri / WebKitGTK / GStreamer / Vulkan ヘッダー・`glslc` / ビルドツール）、npm、Rustup、ggml 音声エンジンとモデル、LGPL ffmpeg（Full のみ）を用意する。`python3` は ffmpeg 取得スクリプトを動かすためだけに使い、venv / pip は使わない
-- 音声エンジンは `scripts/setup-ggml-speech-linux.sh`（`--backend vulkan|cpu`、`--engines-dir`、`--skip-nemo`、`--skip-models`）が固定 commit から Vulkan でビルドし、dev は `python_sidecar/speech-engines/{whisper,cohere,nemo}/`、モデルは `python_sidecar/models/` に置く。詳細は `docs/ggml-speech-engine-design.md`
+- 音声エンジンは `scripts/setup-ggml-speech-linux.sh`（`--backend vulkan|cpu`、`--engines-dir`、`--skip-nemo`、`--skip-models`）が固定 commit から Vulkan でビルドし、dev は `python_sidecar/speech-engines/{cohere,nemo}/`、モデルは `python_sidecar/models/` に置く。詳細は `docs/ggml-speech-engine-design.md`
 - 配布ビルド: `bash scripts/build-appimage-docker.sh`（引数なし = Full、`--editor` = Editor、`--vulkan` は Full の旧称）。Ubuntu 24.04 の Docker イメージ（`scripts/Dockerfile.appimage-ubuntu24`）内で `scripts/setup-build-tools-linux.sh` を実行し、規約名の成果物 `LoTT-vX.Y.Z-linux-x64-{vulkan|editor}.{AppImage,deb}` を `dist/v{version}/` へ集約する。詳細は `docs/release-build-linux.md`
 - Linux の環境ファイル・venv は無い。バックエンド別の `setup-dev-*.sh` / `run-dev-*.sh` 入口も存在しない（旧 CUDA / AMD / CPU 版とともに廃止）
 
@@ -216,6 +216,7 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 - 句読点付与は LLM を使わずルールだけで行う（文字起こし直後・話者分離のやり直し後とも `runProofread(..., 'punct')`）。ファイル文字起こしには Cohere の逐語モードを使う。日本語の句読点補正と記号幅変換は日本語の文書に適用する。日本語のルールがするのは、日本語の直後の半角「?」「!」の全角化（`normalize_ja_symbol_width`）と、句読点で終わらない行の末尾の補完だけ。「まあ」「ので」などの後に読点を足す規則（`force_comma_after`）は、句読点を含む行には適用しない
 - ルールベース校正定義: `src-tauri/resources/proofread/punctuation_rules/`
 - 校正・推論のために会話データを PC 外へ送る経路を作らない。将来ローカル推論を再導入する場合も、loopback限定バリデーションを必須とする（Non-Negotiable Constraints 参照）
+- 日本語設定でも、日本語の文字を含まないセグメントには日本語の句読点補正や記号幅変換を適用しない。
 
 ### Named Entity Warning Priority
 
@@ -225,13 +226,12 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 
 ## 音声入力（編集画面のマイク入力候補生成）
 
-編集画面の各行の編集欄右側（matSuffix）にあるマイクボタンで最大15秒録音し、編集欄へ挿入する候補を作る。Full 版・Editor 版とも whisper.cpp を使い、Gemma / llama-server / mmproj は使わない。
+編集画面の各行のマイクボタンで最大15秒録音し、Cohere が編集欄へ挿入する候補を1件作る。対応言語は Cohere の14言語。Full 版はファイル文字起こしと同じ言語設定を使い、Editor 版は音声入力パックの設定で言語を選ぶ。プロンプトに前後行を渡さない。
 
-- 実装: `generate_whisper_voice_input_candidates_blocking`（`src-tauri/src/lib.rs`）。モデルは `VOICE_INPUT_WHISPER_MODEL = turbo`
-- 選択中の言語で1回だけ実行し、候補は**1件**。日本語のみフィラー例文（`FILLER_PROMPT`）を付ける。他言語へ日本語例文や前後行の文脈を渡さない（話していない語が紛れ込むおそれがあるため）
-- **Full 版**: マイク入力用の whisper.cpp を使う。GPU（Vulkan）が選べれば GPU、無ければ `-ng` で CPU 実行する。Whisper と Silero VAD は設定から任意に取得する。認識言語はファイル文字起こしと独立して選べる
-- **Editor 版**: 同じ whisper.cpp の Vulkan ビルドを `-ng` 付きで常に CPU 実行し、GPU 列挙や Vulkan ドライバーに依存しない。開発版では `python_sidecar/speech-engines/whisper/`、Windows リリース版では同梱 `resources/speech-engines/whisper/` を使う。設定タブの「音声入力パック」は Whisper large-v3-turbo と Silero VAD（約1.6GB）のみを固定 revision・SHA-256検証・中断再開で取得し、モデルは `app_local_data_dir()/models/` に置く。Editor 版に NeMo・Python・llama-server・ffmpeg は同梱しない
-- 音声入力は `WHISPER_VOICE_INPUT_ACTIVE` で同時実行を1つに制限する
+- `generate_editor_voice_input_candidates_blocking` は録音を専用一時領域へ置き、Cohere の実行後に削除する。録音は16kHzモノラルPCM WAVなので FFmpeg は不要。ファイル文字起こしと同時には実行しない。
+- **Full 版**はファイル文字起こしと同じ Cohere Q8 モデルを使う。GPUを利用できる場合はVulkanで実行し、使えない場合はCPUで実行する。
+- **Editor 版**も音声入力時に GPU を自動選択し、利用できない場合は CPU で処理する。「音声入力パック」は Cohere Q8 モデル（約2.35GB）を固定 revision・SHA-256 検証・中断再開で取得する。Editor 版の音声エンジンは Cohere を同梱する。
+- モデルの準備中は画面中央に進捗を表示し、Cohere が認識を開始できる状態になったら閉じる。
 
 ## 旧エディションのデータ削除（設定タブ）
 
@@ -240,6 +240,10 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 - Full 版の対象: 旧 pyannote モデル、旧 Gemma 4 E4B / 12B（`gemma-4-12b-it` ディレクトリ全体を含む）、faster-whisper の HF キャッシュ、旧 `resources/python312`・`resources/llama-server`・`resources/llama-server-vulkan`、旧 pip 作業キャッシュ、`proofread-model-tier.txt`、`python312-site-packages`、`llm-engine` / `lemonade` キャッシュ
 - Editor 版の対象: 旧 E4B 本体・MTP・mmproj、`llm-engine` 内の CPU llama.cpp と `downloads`、旧 `lemonade` キャッシュ、旧ダウンロード版 ffmpeg
 - Cohere / Whisper / Nemotron / Silero VAD のモデルは削除対象にしない。開発ビルドには一覧を表示しない
+
+起動時の Whisper の削除確認は別の処理。Cohere の実行ファイルとモデルが揃い、所定の配置に Whisper 専用ファイルが残っている場合に表示する。「はい」の後で Cohere モデルを検証し、確認時に見つかった既知のファイルだけを削除する。リンクやジャンクションは辿らない。Linux の deb / AppImage が管理する同梱物はパッケージ管理に任せる。
+
+Windows の開発版で再現するには、LoTT を閉じてから `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-whisper-cleanup-test.ps1` を実行し、`npm run tauri:dev` で起動する。スクリプトは旧 Whisper フォルダに小さなテスト用ファイルを置く。モデルの取得や既存ファイルの上書きは行わない。
 - 削除はサーバー側（Rust）で対象を決め直し、画面から渡されたパスは使わない（任意のフォルダを消せる経路を作らない）
 - NSIS のバックグラウンド更新（`/UPDATE`）は旧版アンインストールを省略するため、削除済み資源が残る場合がある
 
@@ -282,15 +286,15 @@ linuxdeploy 製 AppRun は `LD_LIBRARY_PATH` の先頭へ `$APPDIR/usr/lib` を�
 1. Full version（**主配布**。旧称「Vulkan 版」）
    - identifier `net.gakkousya.lott`。文字起こし（transcribe.cpp）・話者分離（NeMo-Speech.cpp + Nemotron-3-Diarization）・ルールベース句読点付与・音声入力を含む
    - NSIS インストーラー配布（`scripts/setup-build-tools.bat`。`--vulkan` は旧名として受け付ける）
-   - 同梱: `resources/speech-engines`（transcribe.cpp / whisper.cpp / NeMo-Speech.cpp の Vulkan ビルドと Vulkan ローダー）、`resources/ffmpeg`（LGPL）、VC++ ランタイム、ルールベース校正定義
+   - 同梱: `resources/speech-engines`（transcribe.cpp / NeMo-Speech.cpp の Vulkan ビルドと Vulkan ローダー）、`resources/ffmpeg`（LGPL）、VC++ ランタイム、ルールベース校正定義
    - 配布ファイル名のトークンは `vulkan`（`LoTT-vX.Y.Z-windows-x64-vulkan-setup.exe`）
-   - Linux: deb + AppImage（`scripts/build-appimage-docker.sh`。`LoTT-vX.Y.Z-linux-x64-vulkan.{AppImage,deb}`）。同梱物は transcribe.cpp / whisper.cpp / NeMo-Speech.cpp（Vulkan）と LGPL ffmpeg。Vulkan ローダーはホストに無い場合だけ使うフォールバックとして専用ディレクトリに同梱し、ICD は同梱せずホストのものを使う
+   - Linux: deb + AppImage（`scripts/build-appimage-docker.sh`。`LoTT-vX.Y.Z-linux-x64-vulkan.{AppImage,deb}`）。同梱物は transcribe.cpp / NeMo-Speech.cpp（Vulkan）と LGPL ffmpeg。Vulkan ローダーはホストに無い場合だけ使うフォールバックとして専用ディレクトリに同梱し、ICD は同梱せずホストのものを使う
 2. Editor version
-   - identifier `net.gakkousya.lott-editor`。JSONの校正・編集向けの軽量構成。文字起こしタブは無い。マイク音声入力は whisper.cpp を常にCPU実行
-   - Windowsリリースには `resources/speech-engines/whisper/` のみを同梱する（NeMo・ffmpegは含めない）。WhisperモデルとSilero VAD（約1.6GB）は設定タブから取得する
-   - `scripts/setup-build-tools.bat --editor` が `prepare-vulkan-bundle-windows.ps1 -WhisperOnly` を呼ぶ
+   - identifier `net.gakkousya.lott-editor`。JSONの校正・編集向けの軽量構成。マイクは Cohere を使用し、Vulkan 対応 GPU または CPU で処理する。
+   - Windowsリリースの音声エンジンは `resources/speech-engines/cohere/` を同梱する。Cohere Q8モデル（約2.35GB）は設定タブから取得する。
+   - `scripts/setup-build-tools.bat --editor` が `prepare-vulkan-bundle-windows.ps1 -Editor` を呼ぶ。
    - ビルド済みインストーラーをWeb配布
-   - Linux: deb + AppImage（`build-appimage-docker.sh --editor`。`LoTT-vX.Y.Z-linux-x64-editor.{AppImage,deb}`）。whisper.cpp のみ同梱し、NeMo・ffmpeg は含めない。音声入力は常にCPU実行
+   - Linux: deb + AppImage（`build-appimage-docker.sh --editor`。`LoTT-vX.Y.Z-linux-x64-editor.{AppImage,deb}`）。音声エンジンは Cohere を同梱する。
 
 Tauri build 設定:
 

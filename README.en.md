@@ -13,7 +13,7 @@ LoTT does not aim to produce perfect verbatim transcripts automatically. The app
 ## Features
 
 - **Fully local operation** - No internet connection is needed except for the initial model download. Conversation and audio data are never sent to APIs outside the PC, and no AI (LLM) is used
-- **Transcription** - Cohere Transcribe 2.0 2B Q8_0 (transcribe.cpp). Uses NVIDIA / AMD / Intel GPUs through Vulkan and falls back to the CPU on PCs without a GPU. Japanese is the default, and 14 languages can be selected in Settings
+- **Transcription** - Cohere Transcribe 2.0 2B Q8_0 (transcribe.cpp). Uses NVIDIA / AMD / Intel GPUs through Vulkan and falls back to the CPU on PCs without a GPU. Japanese is the default, and Settings offers automatic selection or a choice of 14 languages
 - **Speaker diarization** - NeMo-Speech.cpp + Nemotron-3-Diarization. Results are split into one sentence per row, and a speaker is assigned to each sentence (default labels: Th / Cl / IP ...)
 - **Proofreading** - Produces a punctuated draft that keeps fillers and backchannels, and highlights words that could identify individuals, such as names and place names (see "How Proofreading Works" below)
 - **Editor** - Per-row playback, loop playback, and continuous playback; keyboard shortcuts; splitting rows at Japanese full stops; microphone voice input
@@ -34,7 +34,7 @@ When a language other than Japanese is selected, the Japanese example sentence, 
 
 ## Privacy and Offline Policy
 
-- Transcription, speaker diarization, proofreading, and voice input are completed entirely by transcribe.cpp / NeMo-Speech.cpp / whisper.cpp and local rules on the PC. No internet-hosted APIs are called.
+- Transcription, speaker diarization, proofreading, and voice input are completed entirely by transcribe.cpp / NeMo-Speech.cpp and local rules on the PC. No internet-hosted APIs are called.
 - Internet access is needed only for the initial setup (model downloads) and, in the Editor edition, for downloading the voice input pack. Models are pinned versions verified with SHA-256.
 - The app has no AI (LLM) inference feature, so there is no path that hands conversation data to an inference server.
 - The app itself does not communicate with external servers during normal operation. On Windows, WebView2 crash dumps and Windows Error Reporting for crashes of the app and its speech engines are configured not to be sent to Microsoft automatically, and heap collection for the app process is suppressed. On Linux (CachyOS and Ubuntu), core dumps of the app process are prohibited, and memory-mapping exclusions are inherited by child processes, including the speech engines and WebKit. This does not prohibit all diagnostic information, such as registers and process metadata from child processes (see the [scope of protection](docs/crash-dump-protection.md), Japanese). However, the app cannot completely control required diagnostics, update checks, or other communications performed by system-level components such as the OS, the WebView runtime (WebView2), and GPU drivers. If your organization requires fully offline operation, enforce it additionally at the OS or firewall level (e.g., network isolation or proxy restrictions).
@@ -45,7 +45,7 @@ When a language other than Japanese is selected, the Japanese example sentence, 
 | Edition | Description |
 | --- | --- |
 | **LoTT Full** | Main distribution. Includes transcription, speaker diarization, proofreading, and voice input. A single installer supports NVIDIA / AMD / Intel GPUs (Vulkan); on PCs without a GPU it processes on the CPU. No CUDA Toolkit, cuDNN, Python, or Hugging Face token is required |
-| LoTT Editor | Lightweight edition for importing, editing, and exporting saved JSON. Transcription and diarization are not included. Installing the optional voice input pack (about 1.6 GB) enables voice input that runs on the CPU |
+| LoTT Editor | Lightweight edition for importing, editing, and exporting saved JSON. File transcription and diarization are not included. Installing the optional voice input pack (about 2.35 GB) enables voice input on a GPU or CPU |
 
 In release file names, `vulkan` means the Full edition and `editor` means the Editor edition. Use the Full edition (`vulkan`) for NVIDIA GPUs as well.
 
@@ -83,15 +83,17 @@ When no Vulkan-capable GPU is found, the Full edition automatically processes on
 ### Editor Edition
 
 - Windows 10 / 11 64-bit. On Linux x86-64, build it yourself (experimental). No GPU is required.
-- To use voice input, about 1.6 GB of free space is needed for the voice input pack.
+- In the Editor edition, voice input requires about 2.35 GB of free space for the voice input pack.
 
 ## Installation and Initial Setup
 
 1. Get the Windows installer (`LoTT-vX.Y.Z-windows-x64-{vulkan|editor}-setup.exe`) from [Releases](https://github.com/Hironori-Abe/local-transcription-for-therapy/releases) and install it. On Linux, install the `.deb` / AppImage you built by following "Using LoTT on Linux" below
-2. **Full edition**: launch the app and download the transcription model (Cohere Transcribe 2.0 2B Q8_0, about 2.35 GB) and the speaker diarization model (Nemotron-3-Diarization, about 0.11 GB) from the Setup tab. Downloads require an internet connection. LoTT reuses an installed Nemotron model. For microphone input, the optional voice input pack (about 1.6 GB) is available in Settings
+2. **Full edition**: launch the app and download the transcription model (Cohere Transcribe 2.0 2B Q8_0, about 2.35 GB) and the speaker diarization model (Nemotron-3-Diarization, about 0.11 GB) from the Setup tab. Downloads require an internet connection. LoTT reuses an installed Nemotron model. Microphone input uses the same Cohere model
    - No Hugging Face account or token is needed. If a download is interrupted, run setup again to resume
    - Nemotron-3-Diarization is licensed under the NVIDIA OpenMDW-1.1 license. The full text can be viewed on the setup screen
 3. **Editor edition**: no models are needed for JSON import, editing, and export. To use voice input, download the "voice input pack" from the Settings tab
+
+After upgrading, if LoTT finds Cohere and files from the earlier Whisper setup, it asks at startup whether to remove the Whisper-only files. Choose Yes to remove the old models, voice activity detection model, and other dedicated Whisper files.
 
 After the models are downloaded, transcription, diarization, and proofreading can be used offline.
 
@@ -119,7 +121,7 @@ See [docs/release-build-linux.md](docs/release-build-linux.md) (Japanese) for de
    - For noisy recordings, you can choose an "audio adjustment" (low-frequency noise, strong noise, volume boost, or general improvement). It is applied only to the audio used for transcription. On good-quality recordings it can lower accuracy
 2. **Edit** - Correct the text and speakers while listening to the audio (default speaker labels: `SPEAKER_00 -> Th`, `SPEAKER_01 -> Cl`, `SPEAKER_02 -> IP`, and so on)
    - The buttons on each row start loop playback of that row or continuous playback from it. Press again to pause, and once more to resume from the same position
-   - Record up to 15 seconds with the microphone button on any row to get one candidate transcribed by whisper.cpp (the Full edition uses the GPU when available; Editor always uses the CPU)
+   - Record up to 15 seconds with the microphone button on any row to get one candidate transcribed by Cohere. Both editions use Vulkan when a compatible GPU is available and the CPU otherwise
    - Red and yellow warnings mark candidate words that could identify individuals. Mask or edit them as appropriate for how the transcript will be used
 3. **Save** - Save as Word, Excel, SRT subtitles, or JSON. If you plan to continue editing later, save as JSON, which both the Full and Editor editions can open
 
@@ -138,20 +140,20 @@ Use the button at the left of the tab row to cycle among System (default), Light
 
 ## Supported Languages
 
-Japanese is the default. The following 14 languages can be selected with "Target language" in the Settings tab. Automatic language detection is not used.
+Japanese is the default. In the Settings tab, choose automatic selection or one of the following 14 target languages. In automatic mode, Cohere recognizes the audio without a language hint. Select Japanese to use the Japanese punctuation rules. Speaker diarization runs for every target language.
 
 Japanese, English, Chinese (Mandarin), Korean, Arabic, German, Greek, Spanish, French, Italian, Dutch, Polish, Portuguese, Vietnamese
 
-You can open and edit JSON files saved in older versions in the original document language. The recognition language for microphone input can be set separately.
+You can open and edit JSON files saved in older versions in the original document language. The Full edition uses the transcription language for microphone input. In the Editor edition, choose a language in the voice input pack settings.
 
 - The UI, proofreading rules, and output conventions are designed for Japanese clinical and counseling records. Punctuation finishing and filler handling have been evaluated only for Japanese.
-- Languages whose support cannot be confirmed in the diarization model's official materials are labeled "speaker diarization unsupported" (話者分離非対応). Diarization still runs for every language, but accuracy has not been verified for languages other than Japanese.
+- Diarization accuracy has been evaluated on Japanese audio.
 
 ## Technology Stack
 
 - Desktop: Tauri 2 (Rust) / Frontend: Angular 22 + Angular Material
 - Transcription: transcribe.cpp (Cohere Transcribe 2.0 2B Q8_0, Vulkan build bundled)
-- Microphone input: whisper.cpp (Whisper large-v3-turbo, Silero VAD)
+- Microphone input: transcribe.cpp (Cohere Transcribe 2.0 2B Q8_0)
 - Speaker diarization: NeMo-Speech.cpp + Nemotron-3-Diarization (Vulkan build bundled)
 - Proofreading: local Rust punctuation rules and proper-noun warnings. No LLM is used
 - Audio decoding and audio adjustment: LGPL-configured ffmpeg CLI

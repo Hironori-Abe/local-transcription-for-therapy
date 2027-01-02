@@ -1,0 +1,2 @@
+# Removing an obsolete Whisper engine while LoTT is running is not a code change.
+/resources/speech-engines/whisper/

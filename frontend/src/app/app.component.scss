@@ -1457,6 +1457,18 @@ $segment-cols: 96px 84px 88px 1fr;
   padding: 20px;
 }
 
+.voice-input-model-loading {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+
+  p {
+    margin: 0;
+  }
+}
+
 .find-replace-overlay {
   position: fixed;
   inset: 0;

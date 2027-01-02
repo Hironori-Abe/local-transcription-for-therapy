@@ -5,15 +5,15 @@
 .DESCRIPTION
     scripts\setup-build-tools.bat から呼ばれる（-PythonOnly は scripts\setup-dev.bat から）。単独でも実行できる。
 
-      powershell -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1 [-SkipEngines] [-SkipPython] [-WhisperOnly] [-PythonOnly]
+      powershell -ExecutionPolicy Bypass -File scripts\prepare-vulkan-bundle-windows.ps1 [-SkipEngines] [-SkipPython] [-Editor] [-PythonOnly]
 
     配置先（いずれも git 管理外）:
-      src-tauri\resources\speech-engines\{cohere,nemo,whisper}\  Full 版の Vulkan 対応エンジン（固定 commit からビルド）
+      src-tauri\resources\speech-engines\{cohere,nemo}\  Full 版の Vulkan 対応エンジン（固定 commit からビルド）
       %LOCALAPPDATA%\lott-ggml-speech-build\python-<版>-build\  ビルド用の Python 3.12 embeddable（同梱しない）
 
-    - Vulkan / Editor 版は LLM / Python を同梱しない。Editor は Whisper のみ、Vulkan は Whisper と NeMo を同梱する。
+    - Full / Editor 版は LLM / Python を同梱しない。Editor は Cohere、Full は Cohere と NeMo を同梱する。
       ビルド用の Python は setup-build-tools.bat がライセンス収集・成果物整理に使う（標準ライブラリのみ）
-    - モデルは同梱しない（初回起動後にアプリのセットアップ画面から取得する）
+    - モデルは同梱しない。Full では初回のセットアップ画面、Editor では設定画面から取得する。
     - VC++ ランタイム（MSVCP140 など）を各実行ファイルの隣へ置く。VC++ 再頒布パッケージが入っていない PC でも動かすため
     - ネットワークを使うのはこのビルド準備の時だけ
 
@@ -23,7 +23,7 @@
 param(
     [switch]$SkipEngines,
     [switch]$SkipPython,
-    [switch]$WhisperOnly,
+    [switch]$Editor,
     # ビルド用 Python だけを用意する（エンジンのビルドと Vulkan ローダーの配置をしない）。
     # scripts\setup-dev.bat が LGPL ffmpeg の取得に使う
     [switch]$PythonOnly
@@ -79,17 +79,16 @@ function Copy-VcRuntime([string]$Dest) {
     }
 }
 
-# ---- 1. whisper.cpp / NeMo-Speech.cpp（Vulkan） ---------------------------------
+# ---- 1. transcribe.cpp / NeMo-Speech.cpp（Vulkan） -------------------------------
 if ($PythonOnly) { $SkipEngines = $true }
 if (-not $SkipEngines) {
-    $engineLabel = if ($WhisperOnly) { 'whisper.cpp（Vulkan）' } else { 'transcribe.cpp / NeMo-Speech.cpp / whisper.cpp（Vulkan）' }
+    $engineLabel = if ($Editor) { 'transcribe.cpp（Vulkan）' } else { 'transcribe.cpp / NeMo-Speech.cpp（Vulkan）' }
     Log "ggml エンジン $engineLabel をビルドして同梱先へ配置"
     $buildArgs = @('-Backend', 'vulkan', '-EnginesDir', $EnginesDir, '-SkipModels')
-    if ($WhisperOnly) { $buildArgs += '-SkipNemo' }
+    if ($Editor) { $buildArgs += '-SkipNemo' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'setup-ggml-speech-windows.ps1') @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'ggml エンジンのビルドに失敗しました。' }
-    $enginesToCopy = @('whisper', 'cohere', 'nemo')
-    if ($WhisperOnly) { $enginesToCopy = @('whisper') }
+    $enginesToCopy = if ($Editor) { @('cohere') } else { @('cohere', 'nemo') }
     foreach ($engine in $enginesToCopy) {
         Copy-VcRuntime (Join-Path $EnginesDir "$engine\bin")
     }

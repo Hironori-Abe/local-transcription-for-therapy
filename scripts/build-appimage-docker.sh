@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ubuntu 24.04でLinux配布用の .deb / AppImage を再現可能にビルドする。
-# 引数無しは Full 版（whisper.cpp + NeMo-Speech.cpp の Vulkan 版）、--editor で軽量 Editor 版。
+# 引数無しは Full 版（transcribe.cpp + NeMo-Speech.cpp の Vulkan 版）、--editor で軽量 Editor 版。
 # Dockerデーモンへのアクセス権がない場合は、呼び出し側で sudo を付ける。
 set -euo pipefail
 

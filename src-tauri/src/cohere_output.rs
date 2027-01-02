@@ -123,7 +123,8 @@ pub(super) fn convert(
             rows.push(json!({
                 "id": rows.len(), "text": &text[row_start..piece_end],
                 "start": row_time, "end": word.end.max(row_time),
-                "words": std::mem::take(&mut row_words), "cohereAligned": true
+                "words": std::mem::take(&mut row_words), "cohereAligned": true,
+                "cohereLanguage": language
             }));
             row_start = piece_end;
             row_time = next.map_or(word.end, |(_, following)| following.start);
@@ -170,7 +171,8 @@ mod tests {
         let native = load("LOTT_TEST_COHERE_JSON");
         let nemo = load("LOTT_TEST_NEMOTRON_JSON");
         let device = native["device"].as_str().unwrap();
-        let (segments, text) = convert(&native, "ja", device).unwrap();
+        let language = native["language"].as_str().unwrap();
+        let (segments, text) = convert(&native, language, device).unwrap();
         let turns = parse_nemo_diarization(&nemo).unwrap();
         let (diarization, _) = postprocess_diarization(&turns, 2);
         let assigned = split_segments_by_speaker(&segments, &diarization).unwrap();
@@ -186,6 +188,8 @@ mod tests {
             .filter(|row| row["speaker"].is_string())
             .count();
         assert_eq!(assigned_count, assigned.len());
+        assert!(segments.len() > 1, "the conversation must retain multiple timed rows");
+        assert!(assigned.iter().any(|row| row["speaker"] != assigned[0]["speaker"]));
         eprintln!(
             "ASR rows: {}, speaker rows: {assigned_count}, source characters: {}",
             segments.len(),

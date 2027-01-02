@@ -20,7 +20,7 @@ export interface AllSetupStatus {
   diarizationExpectedPath: string;
 }
 
-/** Editor 版の音声入力パック（Whisper モデル）の状態。 */
+/** マイク入力に使う Cohere Q8 モデルの状態。 */
 export interface EditorVoiceInputPackStatus {
   installed: boolean;
 }

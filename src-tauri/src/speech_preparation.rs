@@ -400,6 +400,10 @@ impl Prepared {
         if !self.key.is_current() {
             return Err("音声またはモデルが変更されました。再度開始してください。".into());
         }
+        self.start_and_finish(on_line)
+    }
+
+    fn start_and_finish(&mut self, on_line: impl FnMut(&str)) -> Result<SidecarExecResult, String> {
         let mut stdin = self
             .process
             .child
@@ -415,6 +419,69 @@ impl Prepared {
         }
         self.process.finish(on_line)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum VoiceInputPhase {
+    LoadingModel,
+    Transcribing,
+}
+
+/// Microphone audio is already 16 kHz mono PCM, so no ffmpeg step is required.
+pub(super) fn transcribe_voice_input(
+    paths: &GgmlSpeechPaths,
+    wav: &Path,
+    temp_dir: PathBuf,
+    device: &str,
+    language: &str,
+    mut on_phase: impl FnMut(VoiceInputPhase),
+) -> Result<String, String> {
+    on_phase(VoiceInputPhase::LoadingModel);
+    let key = Key::new(
+        paths,
+        wav.to_str().ok_or("録音ファイルの場所を確認できません。")?,
+        device,
+        ggml_speech::COHERE_COMPONENT,
+        language,
+        None,
+        None,
+        true,
+    )?;
+    let mut prepared =
+        Prepared::build_in(paths, key, temp_dir, None, |_, _| Ok(wav.to_path_buf()))?;
+    on_phase(VoiceInputPhase::Transcribing);
+    let mut exec = prepared.start_and_finish(|_| {})?;
+    if exec.status.code() == Some(21) && prepared.gpu.is_some() {
+        on_phase(VoiceInputPhase::LoadingModel);
+        prepared.retry_cpu(None)?;
+        on_phase(VoiceInputPhase::Transcribing);
+        exec = prepared.start_and_finish(|_| {})?;
+    }
+    if !exec.status.success() {
+        return Err(privacy_guard::output_error(
+            "Cohere Q8 の音声入力に失敗しました",
+            exec.status.code(),
+            exec.stdout.len(),
+            exec.stderr.len(),
+        ));
+    }
+    let device = if prepared.gpu.is_some() { "vulkan" } else { "cpu" };
+    let raw = read_cohere_output(&prepared.out_json)?;
+    let (_, text) = cohere_output::convert(&raw, language, device)?;
+    Ok(text)
+}
+
+pub(super) fn read_cohere_output(path: &Path) -> Result<Value, String> {
+    const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+    let file = fs::File::open(path).map_err(|_| "Cohere の出力を読み込めませんでした。")?;
+    if file.metadata().map_err(|_| "Cohere の出力を確認できませんでした。")?.len()
+        > MAX_OUTPUT_BYTES
+    {
+        return Err("Cohere の出力が上限を超えました。".into());
+    }
+    serde_json::from_reader(BufReader::new(file))
+        .map_err(|_| "Cohere の出力 JSON が不正です。".into())
 }
 
 struct State {
@@ -515,7 +582,6 @@ pub(super) fn prepare(app: AppHandle, request: RunTranscriptionRequest) -> Resul
     discard();
     if is_editor_build(&app)
         || TRANSCRIPTION_ACTIVE.load(Ordering::SeqCst)
-        || WHISPER_VOICE_INPUT_ACTIVE.load(Ordering::SeqCst)
         || DIARIZATION_ACTIVE.load(Ordering::SeqCst)
     {
         return Ok(());

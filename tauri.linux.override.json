@@ -14,7 +14,9 @@
       "../licenses",
       "resources/proofread/punctuation_rules",
       "resources/ffmpeg",
-      "resources/speech-engines"
+      "resources/speech-engines/cohere",
+      "resources/speech-engines/nemo",
+      "resources/speech-engines/vulkan-loader"
     ],
     "linux": {
       "deb": {

@@ -5,7 +5,7 @@ setlocal EnableExtensions
 REM Windows development setup (counterpart of scripts/setup-dev.sh).
 REM   1. Check prerequisites (Node.js / npm, Rust / cargo, Git, VS 2022 Build Tools)
 REM   2. npm install (root and frontend)
-REM   3. Build whisper.cpp / NeMo-Speech.cpp (Vulkan) from pinned commits and fetch models
+REM   3. Build transcribe.cpp / NeMo-Speech.cpp (Vulkan) from pinned commits and fetch models
 REM      -> scripts\setup-ggml-speech-windows.ps1 (python_sidecar\speech-engines, python_sidecar\models)
 REM   4. Fetch the pinned LGPL ffmpeg CLI (Full only; src-tauri\resources\ffmpeg)
 REM      using the build-only embeddable Python (SHA-256 verified; never bundled with the app)
@@ -87,7 +87,7 @@ if "%SKIP_ENGINES%%SKIP_MODELS%"=="11" (
   echo [3/4] Skipped speech engines and models.
   goto :engines_done
 )
-echo [3/4] Speech engines (whisper.cpp / NeMo-Speech.cpp, Vulkan) and models...
+echo [3/4] Speech engines (transcribe.cpp / NeMo-Speech.cpp, Vulkan) and models...
 echo       The first build takes a while. The log folder is shown in the messages.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup-ggml-speech-windows.ps1%ENGINE_ARGS%
 if errorlevel 1 goto :err_engines
@@ -118,7 +118,7 @@ if "%EDITOR%"=="1" (
   echo      Start the Editor edition: scripts\run-dev-editor.bat
 ) else (
   echo      Start the Full edition:   scripts\run-dev.bat
-  echo      Start the Editor edition: scripts\run-dev-editor.bat  ^(needs only whisper.cpp^)
+  echo      Start the Editor edition: scripts\run-dev-editor.bat  ^(needs only transcribe.cpp^)
 )
 goto :hold_success
 
@@ -170,9 +170,9 @@ exit /b 2
 :print_help
 echo Usage: scripts\setup-dev.bat [--editor] [--skip-npm] [--skip-engines] [--skip-models] [--skip-ffmpeg] [--no-hold]
 echo.
-echo   --editor        Prepare only what the Editor edition needs (whisper.cpp; no NeMo, no ffmpeg).
+echo   --editor        Prepare only what the Editor edition needs (transcribe.cpp; no NeMo, no ffmpeg).
 echo   --skip-npm      Do not run npm install.
-echo   --skip-engines  Do not build whisper.cpp / NeMo-Speech.cpp.
+echo   --skip-engines  Do not build transcribe.cpp / NeMo-Speech.cpp.
 echo   --skip-models   Do not download models.
 echo   --skip-ffmpeg   Do not fetch LGPL ffmpeg.
 echo   --no-hold       Return immediately instead of waiting for Q after completion.
